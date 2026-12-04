@@ -1,0 +1,399 @@
+// Host simulator: runs the real control core against the freezer model with
+// accelerated time and injected faults, checks the results, and writes CSVs
+// for plotting.
+//
+//   ./build.sh   (or see the g++ line inside it)
+//   ./host_sim            # all scenarios
+//   ./host_sim normal     # one scenario
+
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "control.h"
+#include "model.h"
+
+using namespace fc;
+
+struct Event {
+  double at_h;
+  std::string label;
+  std::function<void(FreezerModel&, Controller&, struct Run&)> fn;
+};
+
+struct Run {
+  double outage_until_h = -1;
+  bool trace = false;
+};
+
+struct Result {
+  std::vector<std::string> fails;
+  void check(bool ok, const std::string& what) {
+    if (!ok) fails.push_back(what);
+  }
+};
+
+struct Stats {
+  double first_alert_h[AL_COUNT];
+  double last_clear_h[AL_COUNT];
+  bool ever[AL_COUNT] = {};
+  int defrosts = 0, timeouts = 0;
+  int min_off_violations = 0, interlock_violations = 0;
+  double min_cab = 1e9, max_cab = -1e9;      // true cabinet temp, whole run
+  double min_cab_after = 1e9, max_cab_after = -1e9;  // after the fault point
+  double max_frost = 0;
+  int restarts = 0;
+  std::vector<double> defrost_wall_min;
+};
+
+struct Scenario {
+  std::string name, desc;
+  double hours;
+  std::function<void(FreezerModel&, Controller&)> setup;
+  std::vector<Event> events;
+  double fault_h;  // stats "after" window starts here
+  std::function<void(const Stats&, const Controller&, const FreezerModel&, Result&)> verify;
+};
+
+static int alertIdx(const char* code) {
+  for (int i = 0; i < AL_COUNT; i++) if (!strcmp(alertCode((Alert)i), code)) return i;
+  return -1;
+}
+
+static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, const char* outdir,
+                         FILE* trace) {
+  Stats st;
+  for (int i = 0; i < AL_COUNT; i++) { st.first_alert_h[i] = -1; st.last_clear_h[i] = -1; }
+  m.reset(0.0, -5.0, 0.3);
+  sc.setup(m, c);
+  Settings saved_settings = c.s;
+  c.begin(0, nullptr);
+  Run run;
+  size_t next_ev = 0;
+  char path[256];
+  snprintf(path, sizeof path, "%s/%s.csv", outdir, sc.name.c_str());
+  FILE* csv = fopen(path, "w");
+  fprintf(csv, "t_h,cab_true,cab_read,evap_true,frost,amps,comp,heat,state,src,alerts\n");
+
+  Persist saved = c.persist();
+  uint32_t prev_mask = 0;
+  State prev_state = c.state();
+  bool prev_comp = false;
+  double comp_off_at = -1e9;
+  uint64_t defrost_start = 0;
+  const uint64_t end_ms = (uint64_t)(sc.hours * 3600.0 * 1000.0);
+  bool comp = false, heat = false;
+
+  for (uint64_t t = 0; t <= end_ms; t += 1000) {
+    double h = t / 3600000.0;
+    while (next_ev < sc.events.size() && sc.events[next_ev].at_h <= h) {
+      sc.events[next_ev].fn(m, c, run);
+      next_ev++;
+    }
+
+    bool in_outage = run.outage_until_h > 0 && h < run.outage_until_h;
+    if (in_outage) {
+      comp = heat = false;
+      m.step(1.0, false, false);
+    } else {
+      if (run.outage_until_h > 0) {  // power just came back: reboot with saved state
+        run.outage_until_h = -1;
+        c = Controller();
+        c.s = saved_settings;
+        c.begin(t, &saved);
+        st.restarts++;
+        prev_comp = false;
+      }
+      m.step(1.0, comp, heat);
+      Inputs in;
+      in.now_ms = t;
+      in.cab_f = m.readCab();
+      in.evap_f = m.readEvap();
+      in.backup_f = m.readBackup();
+      in.amps = m.readAmps();
+      Outputs o = c.step(in);
+      if (trace) {
+        fprintf(trace, "%llu,%.17g,%.17g,%.17g,%.17g,%d,%d,%d,%u\n", (unsigned long long)t,
+                in.cab_f, in.evap_f, in.backup_f, in.amps, o.comp, o.heater, (int)c.state(),
+                c.alertMask());
+      }
+      comp = o.comp;
+      heat = o.heater;
+      if (comp && heat) st.interlock_violations++;
+      if (comp && !prev_comp) {
+        double off_s = (h - comp_off_at) * 3600.0;
+        if (off_s < c.s.min_off_s - 1 && c.state() != ST_TEST) st.min_off_violations++;
+      }
+      if (!comp && prev_comp) comp_off_at = h;
+      prev_comp = comp;
+
+      State s = c.state();
+      if (s == ST_DEFROST && prev_state != ST_DEFROST) defrost_start = t;
+      if (s == ST_DRIP && prev_state == ST_DEFROST) {
+        st.defrosts++;
+        double wall_min = (t - defrost_start) / 60000.0;
+        st.defrost_wall_min.push_back(wall_min);
+        if (wall_min >= c.s.defrost_max_min - 0.05) st.timeouts++;
+      }
+      prev_state = s;
+
+      uint32_t mask = c.alertMask();
+      for (int i = 0; i < AL_COUNT; i++) {
+        bool now_on = mask & (1u << i), was_on = prev_mask & (1u << i);
+        if (now_on && !was_on) {
+          if (st.first_alert_h[i] < 0) st.first_alert_h[i] = h;
+          st.ever[i] = true;
+        }
+        if (!now_on && was_on) st.last_clear_h[i] = h;
+      }
+      prev_mask = mask;
+      if (t % 600000 == 0) saved = c.persist();  // firmware saves every 10 min
+    }
+
+    if (m.cab_t < st.min_cab) st.min_cab = m.cab_t;
+    if (m.cab_t > st.max_cab) st.max_cab = m.cab_t;
+    if (h >= sc.fault_h) {
+      if (m.cab_t < st.min_cab_after) st.min_cab_after = m.cab_t;
+      if (m.cab_t > st.max_cab_after) st.max_cab_after = m.cab_t;
+    }
+    if (m.frost > st.max_frost) st.max_frost = m.frost;
+
+    if (t % 60000 == 0) {
+      fprintf(csv, "%.4f,%.2f,%.2f,%.2f,%.3f,%.2f,%d,%d,%d,%d,%u\n", h, m.cab_t,
+              in_outage ? NAN : m.readCab(), m.evap_t, m.frost, in_outage ? 0.0 : m.readAmps(),
+              comp, heat, in_outage ? -1 : (int)c.state(), (int)c.source(), prev_mask);
+    }
+  }
+  fclose(csv);
+  return st;
+}
+
+static double firstAlert(const Stats& s, const char* code) { return s.first_alert_h[alertIdx(code)]; }
+static bool ever(const Stats& s, const char* code) { return s.ever[alertIdx(code)]; }
+
+// Alerts that should never fire in a healthy run.
+static void noSpuriousAlerts(const Stats& s, Result& r, std::vector<std::string> allowed) {
+  for (int i = 0; i < AL_COUNT; i++) {
+    if (!s.ever[i]) continue;
+    bool ok = false;
+    for (auto& a : allowed) if (a == alertCode((Alert)i)) ok = true;
+    if (!ok) r.check(false, std::string("unexpected alert ") + alertCode((Alert)i));
+  }
+}
+
+static void basics(const Stats& s, Result& r) {
+  r.check(s.interlock_violations == 0, "compressor and heater on together");
+  r.check(s.min_off_violations == 0, "compressor restarted before min off time");
+}
+
+static Event fault(double h, const std::string& label, std::function<void(Faults&)> fn) {
+  return {h, label, [fn](FreezerModel& m, Controller&, Run&) { fn(m.f); }};
+}
+
+int main(int argc, char** argv) {
+  const char* only = argc > 1 ? argv[1] : nullptr;
+  const char* outdir = "out";
+  std::string mk = std::string("mkdir -p ") + outdir;
+  if (system(mk.c_str()) != 0) return 1;
+
+  auto noop = [](FreezerModel&, Controller&) {};
+  std::vector<Scenario> scs;
+
+  scs.push_back({"normal", "3 days, healthy freezer, 6 door openings a day", 72, noop, {}, 0,
+    [](const Stats& s, const Controller& c, const FreezerModel& m, Result& r) {
+      basics(s, r);
+      noSpuriousAlerts(s, r, {});
+      r.check(s.defrosts >= 3, "expected at least 3 defrosts in 3 days");
+      r.check(s.timeouts == 0, "a defrost hit the time limit");
+      r.check(s.max_frost < 1.6, "frost built up too far");
+      r.check(s.min_cab > -6 && s.max_cab < 12, "cabinet temp out of the expected band");
+    }});
+
+  scs.push_back({"hot_garage", "3 days at 95°F ambient", 72,
+    [](FreezerModel& m, Controller&) { m.p.ambient_f = 95; }, {}, 0,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      noSpuriousAlerts(s, r, {});
+      r.check(s.max_cab < 14, "cabinet too warm in heat");
+    }});
+
+  scs.push_back({"cab_sensor_fail", "7 days to learn the baseline, then the cabinet sensor fails",
+    24 * 9, noop, {fault(24 * 7, "cabinet sensor open", [](Faults& f) { f.cab = SF_OPEN; })}, 24 * 7,
+    [](const Stats& s, const Controller& c, const FreezerModel& m, Result& r) {
+      basics(s, r);
+      double a = firstAlert(s, "SENSOR_CAB"), fb = firstAlert(s, "FALLBACK");
+      r.check(a >= 24 * 7 && a < 24 * 7 + 0.05, "cabinet sensor alert not raised within 3 min");
+      r.check(fb >= 24 * 7 && fb < 24 * 7 + 0.05, "fallback alert not raised");
+      r.check(c.baseline().ready(), "baseline wasn't ready after 7 days");
+      r.check(s.max_cab_after < 12 && s.min_cab_after > -15,
+              "fallback mode didn't hold a safe temperature");
+      noSpuriousAlerts(s, r, {"SENSOR_CAB", "FALLBACK"});
+    }});
+
+  scs.push_back({"cab_fail_backup", "Backup sensor installed; cabinet sensor fails on day 1", 48,
+    [](FreezerModel& m, Controller& c) { m.f.backup_present = true; c.s.backup_sensor = true; },
+    {fault(24, "cabinet sensor open", [](Faults& f) { f.cab = SF_OPEN; })}, 24,
+    [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(ever(s, "SENSOR_CAB"), "cabinet sensor alert missing");
+      r.check(!ever(s, "FALLBACK"), "fell back to baseline even though backup sensor works");
+      r.check(c.source() == SRC_BACKUP, "not controlling from backup sensor");
+      r.check(s.max_cab_after < 12 && s.min_cab_after > -6, "temp not held on backup sensor");
+      noSpuriousAlerts(s, r, {"SENSOR_CAB"});
+    }});
+
+  scs.push_back({"cab_drift_backup", "Backup installed; cabinet sensor drifts +10°F on day 1", 48,
+    [](FreezerModel& m, Controller& c) { m.f.backup_present = true; c.s.backup_sensor = true; },
+    {fault(24, "cabinet sensor reads 10°F high", [](Faults& f) { f.cab = SF_DRIFT; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      double a = firstAlert(s, "SENSOR_MISMATCH");
+      r.check(a > 24 && a < 25, "mismatch alert not raised within an hour");
+    }});
+
+  scs.push_back({"evap_sensor_fail", "Evap sensor fails on day 1; defrost must continue by time",
+    24 * 4, noop, {fault(24, "evap sensor open", [](Faults& f) { f.evap = SF_OPEN; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(ever(s, "SENSOR_EVAP"), "evap sensor alert missing");
+      r.check(s.defrosts >= 4, "defrosts stopped without the evap sensor");
+      r.check(s.max_frost < 1.6, "frost built up without the evap sensor");
+      r.check(s.max_cab_after < 12, "cabinet got warm");
+      noSpuriousAlerts(s, r, {"SENSOR_EVAP"});
+    }});
+
+  scs.push_back({"heater_open", "Heater burns out on day 1", 24 * 3, noop,
+    {fault(24, "heater open", [](Faults& f) { f.heater_open = true; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(ever(s, "HEATER_NO_CURRENT"), "heater no-current alert missing");
+      r.check(ever(s, "DEFROST_TIMEOUT"), "defrost timeout alert missing");
+    }});
+
+  scs.push_back({"comp_dead", "Compressor dies on day 1", 36, noop,
+    {fault(24, "compressor dead", [](Faults& f) { f.comp = CF_DEAD; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      double a = firstAlert(s, "COMP_NO_CURRENT");
+      r.check(a > 24 && a < 26, "compressor no-current alert not raised quickly");
+      r.check(ever(s, "NOT_COOLING"), "not-cooling alert missing");
+      r.check(ever(s, "WARM"), "warm alert missing");
+    }});
+
+  scs.push_back({"comp_stall", "Compressor stalls on every start for 2 hours, then recovers", 30,
+    noop,
+    {fault(24, "compressor stalling", [](Faults& f) { f.comp = CF_STALL; }),
+     fault(26, "compressor recovers", [](Faults& f) { f.comp = CF_OK; })}, 24,
+    [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(ever(s, "COMP_STALL"), "stall alert missing");
+      r.check(!c.alert(AL_COMP_STALL), "stall alert didn't clear after recovery");
+      r.check(s.max_cab_after < 16, "cabinet got too warm during the stall");
+    }});
+
+  scs.push_back({"comp_relay_stuck", "Compressor relay welds shut on day 1", 36, noop,
+    {fault(24, "compressor relay stuck on", [](Faults& f) { f.comp_relay_stuck = true; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      r.check(s.interlock_violations == 0, "commanded compressor and heater together");
+      double a = firstAlert(s, "COMP_STUCK");
+      r.check(a > 24 && a < 26, "stuck compressor alert not raised within 2 h");
+    }});
+
+  scs.push_back({"heat_relay_stuck", "Heater relay welds shut on day 1", 30, noop,
+    {fault(24, "heater relay stuck on", [](Faults& f) { f.heat_relay_stuck = true; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      double a = firstAlert(s, "HEATER_STUCK");
+      r.check(a > 24 && a < 24.5, "stuck heater alert not raised within 30 min");
+    }});
+
+  scs.push_back({"current_sensor_dead", "Current sensor dies on day 1; control carries on", 48,
+    noop, {fault(24, "current sensor dead", [](Faults& f) { f.current_dead = true; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(ever(s, "CURRENT_SENSOR"), "current sensor alert missing");
+      r.check(s.max_cab_after < 12 && s.min_cab_after > -6, "control affected by current sensor");
+      noSpuriousAlerts(s, r, {"CURRENT_SENSOR"});
+    }});
+
+  {
+    Scenario sc{"power_outage", "45 min outage in the middle of a defrost", 48, noop, {}, 0,
+      [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
+        basics(s, r);
+        r.check(s.restarts == 1, "controller didn't restart after the outage");
+        r.check(s.max_cab < 16, "cabinet too warm after outage");
+        r.check(s.timeouts == 0, "defrost hit time limit after outage");
+        noSpuriousAlerts(s, r, {});
+      }};
+    // Find a defrost start ~20 h in by running the healthy case once.
+    sc.events.push_back({0, "", [](FreezerModel&, Controller&, Run&) {}});
+    scs.push_back(sc);
+  }
+
+  scs.push_back({"no_defrost", "What the old board was doing: defrost never finishes", 24 * 5,
+    [](FreezerModel&, Controller& c) { c.s.defrost_interval_h = 1e6; c.s.defrost_max_gap_h = 1e6; },
+    {}, 0,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      r.check(ever(s, "LONG_RUN") || ever(s, "WARM") || ever(s, "NOT_COOLING"),
+              "no alert as the coil iced over");
+    }});
+
+  int failed = 0;
+  for (auto& sc : scs) {
+    if (only && sc.name != only && strcmp(only, "trace")) continue;
+    Controller c;
+    FreezerModel m;
+
+    if (sc.name == "power_outage") {
+      // Locate the first defrost after 20 h, then rerun with an outage 10 min into it.
+      Controller c0; FreezerModel m0; Stats s0;
+      m0.reset(0.0, -5.0, 0.3);
+      c0.begin(0, nullptr);
+      bool comp = false, heat = false;
+      double start_h = -1;
+      for (uint64_t t = 0; t < 48ull * 3600000; t += 1000) {
+        m0.step(1, comp, heat);
+        Inputs in{t, m0.readCab(), m0.readEvap(), m0.readBackup(), m0.readAmps()};
+        Outputs o = c0.step(in);
+        comp = o.comp; heat = o.heater;
+        if (t > 20ull * 3600000 && c0.state() == ST_DEFROST) { start_h = t / 3600000.0; break; }
+      }
+      double out_at = start_h + 10.0 / 60.0;
+      sc.events.clear();
+      sc.events.push_back({out_at, "power out 45 min", [out_at](FreezerModel&, Controller&, Run& r) {
+        r.outage_until_h = out_at + 0.75; }});
+    }
+
+    FILE* tr = nullptr;
+    if (only && !strcmp(only, "trace") && sc.name == "normal") {
+      tr = fopen("out/trace_normal.csv", "w");
+    } else if (only && !strcmp(only, "trace") && sc.name == "comp_stall") {
+      tr = fopen("out/trace_stall.csv", "w");
+    } else if (only && !strcmp(only, "trace") && sc.name == "cab_sensor_fail") {
+      tr = fopen("out/trace_cabfail.csv", "w");
+    } else if (only && !strcmp(only, "trace")) {
+      continue;
+    }
+
+    Stats st = runScenario(sc, c, m, outdir, tr);
+    if (tr) { fclose(tr); continue; }
+    Result r;
+    sc.verify(st, c, m, r);
+
+    double avg_def = 0;
+    for (double d : st.defrost_wall_min) avg_def += d;
+    if (!st.defrost_wall_min.empty()) avg_def /= st.defrost_wall_min.size();
+    printf("%-20s %s  defrosts=%d (avg %.0f min) cab %.1f..%.1f°F frost_max=%.2f baseline on=%.0fm off=%.0fm n=%u\n",
+           sc.name.c_str(), r.fails.empty() ? "PASS" : "FAIL", st.defrosts, avg_def, st.min_cab,
+           st.max_cab, st.max_frost, c.baseline().on_s / 60, c.baseline().off_s / 60,
+           c.baseline().cycles);
+    for (int i = 0; i < AL_COUNT; i++)
+      if (st.ever[i]) printf("    alert %-18s first at %.2f h\n", alertCode((Alert)i), st.first_alert_h[i]);
+    for (auto& f : r.fails) printf("    !! %s\n", f.c_str());
+    if (!r.fails.empty()) failed++;
+  }
+  if (!(only && !strcmp(only, "trace"))) printf("\n%d scenario(s) failed\n", failed);
+  return failed ? 1 : 0;
+}

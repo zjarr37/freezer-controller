@@ -1,0 +1,1170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f2236">
+<title>Freezer Demo</title>
+<style>
+/* VOICE: calm instrument panel, clinical, one glance tells you if food is safe
+   IDEA: an appliance service display: big readout, state lamp, chart strip
+   PICTURE: the live temperature on its control band, plus the cycle chart
+   COLOUR and TYPE: frost white / deep night navy, state lamps blue-orange-teal, system sans with tabular figures
+   LAYOUT: single phone column, bottom tab bar, cards end to end */
+:root{color-scheme:light dark;
+ --bg:light-dark(#eef3f7,#0a1520);--card:light-dark(#ffffff,#112131);--ink:light-dark(#0c1b2a,#e4edf5);
+ --muted:light-dark(#5a6b7b,#8ea3b6);--line:light-dark(#d7e2eb,#21364b);--soft:light-dark(#f4f8fb,#0d1a27);
+ --cool:#2f7fd6;--idle:light-dark(#8193a4,#6f8496);--defrost:#e8862a;--drip:#1fa496;--test:#9a5cc6;--out:#3a3f45;
+ --bad:#d64545;--good:#2e9e5b;--acc:light-dark(#1c5fa8,#6aa9ec)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;padding-bottom:84px;-webkit-tap-highlight-color:transparent}
+.num,.big{font-variant-numeric:tabular-nums}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px max(4vw,14px) 6px;max-width:640px;margin:0 auto}
+.brand{display:flex;gap:8px;align-items:center;font-weight:700;font-size:19px}
+.brand svg{width:22px;height:22px;color:var(--cool)}
+.conn{font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--good)}
+.dot.off{background:var(--bad)}
+#demoBar{max-width:640px;margin:4px auto 0;padding:8px 14px;font-size:14px;color:var(--muted)}
+#demoBar b{color:var(--ink)}
+main{max-width:640px;margin:0 auto;padding:6px max(4vw,12px)}
+.view{display:none}.view.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0}
+.cardh{font-weight:600;font-size:15px;margin:0 0 10px;display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.muted{color:var(--muted)}.small{font-size:13px}
+.hero{padding:18px 18px 16px}
+.hero-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:7px;font-weight:600;font-size:15px;padding:5px 12px 5px 10px;border-radius:99px;background:var(--soft);border:1px solid var(--line)}
+.chip i{width:10px;height:10px;border-radius:50%;background:var(--idle)}
+.bigrow{display:flex;align-items:flex-start;gap:4px;margin:6px 0 0}
+.big{font-size:clamp(64px,19vw,96px);font-weight:700;line-height:1;letter-spacing:-.02em}
+.unit{font-size:26px;font-weight:600;margin-top:10px;color:var(--muted)}
+.band{position:relative;height:46px;margin:16px 4px 4px}
+.band .track{position:absolute;left:0;right:0;top:16px;height:10px;border-radius:6px;background:linear-gradient(90deg,#6fb1ff33,#2f7fd622 45%,#e8862a33)}
+.band .zone{position:absolute;top:13px;height:16px;border-radius:5px;background:var(--cool);opacity:.28}
+.band .tick{position:absolute;top:9px;width:2px;height:24px;background:var(--bad);border-radius:1px}
+.band .mark{position:absolute;top:10px;width:22px;height:22px;margin-left:-11px;border-radius:50%;border:3px solid var(--card);background:var(--cool);box-shadow:0 1px 4px #0005;transition:left .6s}
+.band .lab{position:absolute;top:32px;font-size:12px;color:var(--muted);transform:translateX(-50%);white-space:nowrap}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.stats div{font-size:13px;color:var(--muted)}
+.stats b{display:block;font-size:20px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.alert{border-color:#d6454566;background:light-dark(#fff5f5,#2a1416)}
+.alert ul{margin:0;padding-left:18px}.alert li{margin:3px 0}
+.alert .cardh{color:var(--bad)}
+.allok{display:flex;gap:10px;align-items:center;color:var(--good);font-weight:600}
+.fig{position:relative;height:190px}.fig.tall{height:240px}.fig.short{height:120px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin-top:8px}
+.legend span{display:inline-flex;align-items:center;gap:5px}.legend i{width:12px;height:4px;border-radius:2px;display:inline-block}
+button,.btn{font:inherit;font-size:15px;font-weight:600;min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:var(--soft);color:var(--ink);cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button.warn{color:var(--bad)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1 1 140px}
+.seg{display:flex;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--soft)}
+.seg button{flex:1;border:0;border-radius:0;background:transparent;min-width:0;padding:0 6px}
+.seg button.on{background:var(--acc);color:#fff}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:14px}
+.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.ev{display:grid;grid-template-columns:92px 1fr;gap:4px 12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+.ev:last-child{border-bottom:0}.ev time{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ev.alert{background:none;border-color:var(--line)}.ev.alert span{color:var(--bad);font-weight:600}.ev.clear span{color:var(--good)}
+.f{display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:4px 12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.f:last-child{border-bottom:0}
+.f label{font-size:15px}.f .h{grid-column:1/-1;font-size:12px;color:var(--muted);margin-top:-2px}
+.f .in{display:flex;align-items:center;gap:6px;justify-content:flex-end}
+.f .in span{font-size:13px;color:var(--muted);white-space:nowrap}
+input,select{font:inherit;font-size:16px;min-height:44px;width:100%;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--soft);color:var(--ink)}
+input[type=checkbox]{width:26px;min-height:26px;height:26px;accent-color:var(--acc)}
+input[type=range]{padding:0;accent-color:var(--acc)}
+.f.wide{grid-template-columns:1fr}.f.wide .in{justify-content:stretch}
+details.card>summary{cursor:pointer;font-weight:600;font-size:15px;list-style:none}
+details.card>summary::after{content:"Show";float:right;color:var(--muted);font-weight:500;font-size:13px}
+details[open].card>summary::after{content:"Hide"}
+.savebar{position:sticky;bottom:80px;display:flex;gap:10px;padding:10px;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 4px 18px #0002;margin-top:10px}
+.savebar[hidden]{display:none}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:center;padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:5}
+nav.tabs .in{display:flex;width:100%;max-width:640px}
+nav.tabs button{flex:1;border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;font-weight:600;color:var(--muted);min-height:54px;border-radius:10px;padding:0}
+nav.tabs button svg{width:22px;height:22px}
+nav.tabs button.on{color:var(--acc)}
+nav.tabs button[hidden]{display:none}
+#toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90vw;z-index:9}
+#toast.on{opacity:1}
+.simgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.simgrid label{font-size:13px;color:var(--muted);display:block;margin-bottom:4px}
+.truth{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;font-size:13px;color:var(--muted)}
+.truth b{display:block;font-size:18px;color:var(--ink);font-variant-numeric:tabular-nums}
+@media(max-width:420px){.simgrid{grid-template-columns:1fr}.f{grid-template-columns:minmax(0,1fr) 112px}}
+@media(prefers-reduced-motion:reduce){.band .mark{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M4.5 6.5l15 11M19.5 6.5l-15 11M9 3.5l3 2.5 3-2.5M9 20.5l3-2.5 3 2.5M3 9.5l3.7.6L5.4 13.6M21 9.5l-3.7.6 1.3 3.5"/></svg>Freezer</div>
+  <div class="conn"><span id="connTxt">connecting</span><span class="dot off" id="connDot"></span></div>
+</header>
+<div id="demoBar" hidden>Demo: a simulated freezer running in your browser at <b id="spdTxt">60×</b> speed. Try the Sim tab.</div>
+
+<main>
+<section class="view on" id="v-live">
+  <div class="card hero">
+    <div class="hero-top"><span class="chip" id="stChip"><i></i><span>Connecting</span></span><span class="muted small num" id="stTime"></span></div>
+    <div class="bigrow"><div class="big" id="bigT">--</div><div class="unit">°F</div></div>
+    <div class="muted small" id="srcNote">&nbsp;</div>
+    <div class="band" id="band"><div class="track"></div><div class="zone" id="bZone"></div><div class="tick" id="bWarm"></div><div class="mark" id="bMark"></div></div>
+    <div class="stats">
+      <div>Coil<b id="sEvap">--</b></div>
+      <div>Current<b id="sAmps">--</b></div>
+      <div>Next defrost<b id="sDef">--</b></div>
+    </div>
+  </div>
+  <div id="alertBox"></div>
+  <div class="card">
+    <div class="cardh"><span>Last 6 hours</span><span class="muted small" id="sparkNote"></span></div>
+    <div class="fig" id="spark"><svg></svg></div>
+    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>cooling</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>defrost</span></div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <button class="pri" id="bDefrost">Defrost now</button>
+      <button id="bEndDefrost" hidden>End defrost</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="cardh">Health</div>
+    <dl class="kv" id="health"></dl>
+  </div>
+</section>
+
+<section class="view" id="v-hist">
+  <div class="card">
+    <div class="seg" id="rangeSeg"><button data-h="6">6 h</button><button data-h="24" class="on">24 h</button><button data-h="72">3 days</button><button data-h="168">7 days</button></div>
+  </div>
+  <div class="card">
+    <div class="cardh">Temperatures</div>
+    <div class="fig tall" id="histT"><svg></svg></div>
+    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:#d1495b"></i>coil</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>cooling</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>defrost</span><span><i style="background:var(--out);opacity:.5;height:10px"></i>power out</span></div>
+  </div>
+  <div class="card">
+    <div class="cardh">Current draw</div>
+    <div class="fig short" id="histA"><svg></svg></div>
+  </div>
+  <div class="card">
+    <div class="cardh">Learned baseline <span class="muted small" id="blState"></span></div>
+    <dl class="kv" id="blKv"></dl>
+    <p class="muted small" style="margin:10px 0 0">If both temperature sensors fail, the freezer repeats this pattern (a little colder) and alerts you.</p>
+  </div>
+</section>
+
+<section class="view" id="v-log">
+  <div class="card"><div class="cardh">Events <span class="muted small">newest first</span></div><div id="evList"></div></div>
+</section>
+
+<section class="view" id="v-set">
+  <form id="setForm" onsubmit="return false"></form>
+  <div class="savebar" id="saveBar" hidden><button id="bRevert">Undo changes</button><button class="pri" id="bSave">Save</button></div>
+</section>
+
+<section class="view" id="v-sim">
+  <div class="card">
+    <div class="cardh">Speed</div>
+    <div class="seg" id="speedSeg"><button data-v="1">1×</button><button data-v="10">10×</button><button data-v="60">60×</button><button data-v="600">600×</button><button data-v="3600">3600×</button></div>
+    <p class="muted small" style="margin:8px 0 0">At 600× a simulated day passes in about 2.5 minutes.</p>
+  </div>
+  <div class="card">
+    <div class="cardh">What's really happening <span class="muted small">(model, not sensors)</span></div>
+    <div class="truth"><div>Cabinet<b id="tCab">--</b></div><div>Coil<b id="tEvap">--</b></div><div>Frost load<b id="tFrost">--</b></div></div>
+  </div>
+  <div class="card">
+    <div class="cardh">Room</div>
+    <div class="simgrid">
+      <div><label for="simAmb">Room temperature <b id="ambTxt"></b></label><input type="range" id="simAmb" min="40" max="110" step="1"></div>
+      <div><label for="simDoors">Door openings per day <b id="doorsTxt"></b></label><input type="range" id="simDoors" min="0" max="30" step="1"></div>
+    </div>
+    <div class="row" style="margin-top:12px"><button data-c="sim_door">Open door</button><button data-c="sim_frost">Add frost</button><button data-c="sim_outage">Power cut 30 min</button></div>
+  </div>
+  <div class="card">
+    <div class="cardh">Break something</div>
+    <div class="simgrid" id="faultGrid"></div>
+    <div class="row" style="margin-top:12px"><button data-c="sim_clear">Clear all faults</button><button class="warn" data-c="sim_reset">Restart simulation</button></div>
+  </div>
+</section>
+</main>
+
+<nav class="tabs"><div class="in">
+  <button data-v="live" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 13.5V4a2 2 0 1 1 4 0v9.5a4 4 0 1 1-4 0z"/></svg>Live</button>
+  <button data-v="hist"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 20h18M5 16l4-6 4 3 6-8"/></svg>History</button>
+  <button data-v="log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>Log</button>
+  <button data-v="set"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Settings</button>
+  <button data-v="sim" hidden id="simTab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/></svg>Sim</button>
+</div></nav>
+<div id="toast" role="status"></div>
+
+<script>
+// JavaScript port of the control core (control.cpp) and freezer model
+// (model.cpp), line for line, used by the playable demo. sim/crosscheck.js
+// replays traces from the C++ simulator through this file and confirms the
+// outputs match exactly, so the demo behaves like the real firmware.
+(function (root) {
+  'use strict';
+  const ST = { STARTUP: 0, IDLE: 1, COOL: 2, DEFROST: 3, DRIP: 4, TEST: 5 };
+  const STATE_NAMES = ['STARTUP', 'IDLE', 'COOL', 'DEFROST', 'DRIP', 'TEST'];
+  const SRC = { CAB: 0, BACKUP: 1, BASELINE: 2 };
+  const SRC_NAMES = ['cab', 'backup', 'baseline'];
+  const ALERT_CODES = ['SENSOR_CAB', 'SENSOR_EVAP', 'SENSOR_BACKUP', 'SENSOR_MISMATCH', 'FALLBACK',
+    'WARM', 'NOT_COOLING', 'LONG_RUN', 'DEFROST_TIMEOUT', 'HEATER_NO_CURRENT', 'HEATER_STUCK',
+    'COMP_NO_CURRENT', 'COMP_STUCK', 'COMP_STALL', 'CURRENT_SENSOR'];
+  const ALERT_TEXT = ['Cabinet sensor fault', 'Evaporator sensor fault', 'Backup sensor not reading',
+    'Cabinet and backup sensors disagree', 'Running on baseline pattern (no temp sensor)',
+    'Freezer too warm', 'Compressor running but not cooling', 'Compressor running nonstop',
+    'Defrost keeps hitting time limit', 'Heater on but drawing no current',
+    'Heater on when it should be off', 'Compressor on but drawing no current',
+    'Compressor on when it should be off', 'Compressor stalling on start', 'Current sensor not reading'];
+  const CRITICAL = new Set(['WARM', 'NOT_COOLING', 'FALLBACK', 'HEATER_STUCK', 'COMP_STALL',
+    'COMP_NO_CURRENT', 'COMP_STUCK']);
+  const AL = {}; ALERT_CODES.forEach((c, i) => { AL[c] = i; });
+  const AL_COUNT = ALERT_CODES.length;
+
+  function defaultSettings() {
+    return {
+      setpoint_f: 0.0, diff_f: 4.0, min_off_s: 300, min_on_s: 120, startup_delay_s: 180,
+      defrost_interval_h: 8.0, defrost_max_gap_h: 48.0, defrost_end_f: 50.0, defrost_max_min: 55,
+      defrost_cont_min: 5, pulse_on_s: 120, pulse_off_s: 180, drip_min: 5,
+      warm_alarm_f: 15.0, warm_alarm_min: 45, long_run_h: 6.0,
+      backup_sensor: false, current_sensor: true,
+      comp_min_a: 0.4, comp_max_a: 2.2, heater_min_a: 1.8, off_max_a: 0.8, stall_a: 4.5, stall_s: 4,
+      fallback_bias: 1.15,
+    };
+  }
+  function newBaseline() { return { on_s: 0, off_s: 0, heat_s: 0, cycles: 0, defrosts: 0 }; }
+  const blReady = (b) => b.cycles >= 20;
+  function newPersist() { return { run_since_defrost_s: 0, wall_since_defrost_s: 0, bl: newBaseline() }; }
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const fin = (v) => typeof v === 'number' && isFinite(v);
+  const clampd = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
+  const idiv = (a, b) => Math.floor(a / b);
+
+  class Controller {
+    constructor() { this.s = defaultSettings(); this._reset(); }
+    _reset() {
+      this.p = newPersist();
+      this.state_ = ST.STARTUP; this.now = 0; this.last = 0; this.state_since = 0;
+      this.comp_on_since = 0; this.comp_off_since = 0; this.comp_ = false; this.count_next_off = false;
+      this.out_ = { comp: false, heater: false };
+      this.alerts = new Array(AL_COUNT).fill(false);
+      this.cab_ = NaN; this.evap_ = NaN; this.bak_ = NaN; this.ctrl_t = NaN;
+      this.cab_ok = false; this.evap_ok = false; this.bak_ok = false;
+      this.cab_bad_s = 0; this.cab_good_s = 0; this.evap_bad_s = 0; this.evap_good_s = 0;
+      this.bak_bad_s = 0; this.bak_good_s = 0; this.mismatch_s = 0;
+      this.src = SRC.CAB; this.demand = false;
+      this.force_defrost = false; this.end_defrost = false; this.heat_on_s = 0; this.timeouts = 0;
+      this.heat_on_since = 0; this.heat_off_since = 0; this.heat_ = false;
+      this.comp_low_s = 0; this.heat_low_s = 0; this.heat_stuck_s = 0; this.comp_stuck_s = 0;
+      this.stall_s = 0; this.amps_bad_s = 0; this.heat_stuck_i = false; this.comp_stuck_i = false;
+      this.stalls = 0; this.stalled = false;
+      this.warm_s = 0; this.evap_hot_s = 0; this.cold_idle_s = 0;
+      this.heat_stuck_t = false; this.comp_stuck_t = false;
+      this.run_start_t = NaN; this.run_mark = false; this.nc_checked = false;
+      this.test_comp = false; this.test_heat = false; this.test_end = 0; this.refusal = '';
+    }
+    begin(now_ms, restore) {
+      const s = this.s; this._reset(); this.s = s;
+      this.p = restore ? clone(restore) : newPersist();
+      this.now = this.last = this.state_since = now_ms;
+      this.comp_off_since = this.heat_off_since = now_ms;
+      this.comp_on_since = this.heat_on_since = now_ms;
+      this.comp_ = this.heat_ = false;
+      this.state_ = ST.STARTUP;
+      this.out_ = { comp: false, heater: false };
+    }
+    enter(st) {
+      this.state_ = st; this.state_since = this.now;
+      if (st === ST.DEFROST) this.heat_on_s = 0;
+      if (st === ST.COOL) { this.run_mark = false; this.nc_checked = false; this.run_start_t = NaN; }
+    }
+    stateSeconds() { return idiv(this.now - this.state_since, 1000); }
+    alertMask() { let m = 0; for (let i = 0; i < AL_COUNT; i++) if (this.alerts[i]) m |= (1 << i); return m >>> 0; }
+    hoursToDefrost() {
+      const s = this.s, p = this.p;
+      const h = s.defrost_interval_h - p.run_since_defrost_s / 3600.0;
+      const g = s.defrost_max_gap_h - p.wall_since_defrost_s / 3600.0;
+      const r = h < g ? h : g; return r < 0 ? 0 : r;
+    }
+    defrostDue() {
+      return this.p.run_since_defrost_s >= this.s.defrost_interval_h * 3600.0 ||
+        this.p.wall_since_defrost_s >= this.s.defrost_max_gap_h * 3600.0;
+    }
+    heaterScheduleOn() {
+      const s = this.s;
+      if (this.state_ !== ST.DEFROST) return false;
+      const t = this.stateSeconds(), cont = s.defrost_cont_min * 60;
+      if (t < cont) return true;
+      const period = s.pulse_on_s + s.pulse_off_s;
+      if (period === 0 || s.pulse_off_s === 0) return true;
+      return ((t - cont) % period) >= s.pulse_off_s;
+    }
+    defrostHeatLimitS() {
+      const b = this.p.bl;
+      if (b.defrosts >= 3 && b.heat_s > 0) return b.heat_s * 1.15;
+      return 20 * 60;
+    }
+    static ewma(obj, key, x, n) {
+      if (obj[key] <= 0 || n === 0) { obj[key] = x; return; }
+      const k = n < 200 ? n : 200.0; obj[key] += (x - obj[key]) / k;
+    }
+    recordOnTime(sec) { this.p.bl.cycles++; Controller.ewma(this.p.bl, 'on_s', sec, this.p.bl.cycles); }
+    recordOffTime(sec) { Controller.ewma(this.p.bl, 'off_s', sec, this.p.bl.cycles); }
+    recordHeatTime(sec) { this.p.bl.defrosts++; Controller.ewma(this.p.bl, 'heat_s', sec, this.p.bl.defrosts); }
+
+    updateSensors(inp, dt) {
+      const s = this.s, A = this.alerts;
+      const c = fin(inp.cab_f) && inp.cab_f >= -40 && inp.cab_f <= 90;
+      if (c) { this.cab_ = inp.cab_f; this.cab_good_s += dt; this.cab_bad_s = 0; } else { this.cab_bad_s += dt; this.cab_good_s = 0; }
+      if (this.cab_ok && this.cab_bad_s >= 10) this.cab_ok = false;
+      if (!this.cab_ok && this.cab_good_s >= 30) this.cab_ok = true;
+      if (this.cab_bad_s >= 10) A[AL.SENSOR_CAB] = true;
+      if (this.cab_ok) A[AL.SENSOR_CAB] = false;
+
+      const e = fin(inp.evap_f) && inp.evap_f >= -50 && inp.evap_f <= 110;
+      if (e) { this.evap_ = inp.evap_f; this.evap_good_s += dt; this.evap_bad_s = 0; } else { this.evap_bad_s += dt; this.evap_good_s = 0; }
+      if (this.evap_ok && this.evap_bad_s >= 10) this.evap_ok = false;
+      if (!this.evap_ok && this.evap_good_s >= 30) this.evap_ok = true;
+      if (this.evap_bad_s >= 10) A[AL.SENSOR_EVAP] = true;
+      if (this.evap_ok) A[AL.SENSOR_EVAP] = false;
+
+      if (s.backup_sensor) {
+        const b = fin(inp.backup_f) && inp.backup_f >= -40 && inp.backup_f <= 90;
+        if (b) { this.bak_ = inp.backup_f; this.bak_good_s += dt; this.bak_bad_s = 0; } else { this.bak_bad_s += dt; this.bak_good_s = 0; }
+        if (this.bak_ok && this.bak_bad_s >= 10) this.bak_ok = false;
+        if (!this.bak_ok && this.bak_good_s >= 30) this.bak_ok = true;
+        if (this.bak_bad_s >= 10) A[AL.SENSOR_BACKUP] = true;
+        if (this.bak_ok) A[AL.SENSOR_BACKUP] = false;
+      } else { this.bak_ok = false; A[AL.SENSOR_BACKUP] = false; }
+
+      if (this.cab_ok && this.bak_ok && Math.abs(this.cab_ - this.bak_) > 6.0) this.mismatch_s += dt; else this.mismatch_s = 0;
+      A[AL.SENSOR_MISMATCH] = this.mismatch_s >= 1800;
+    }
+
+    updateCurrent(inp, dt) {
+      const s = this.s, AA = this.alerts;
+      if (!s.current_sensor) {
+        AA[AL.CURRENT_SENSOR] = AA[AL.COMP_NO_CURRENT] = false;
+        AA[AL.HEATER_NO_CURRENT] = AA[AL.COMP_STALL] = false;
+        this.heat_stuck_i = this.comp_stuck_i = false; this.stall_s = 0; return;
+      }
+      const ok = fin(inp.amps) && inp.amps >= 0 && inp.amps < 20;
+      if (!ok) {
+        this.amps_bad_s += dt;
+        if (this.amps_bad_s >= 30) AA[AL.CURRENT_SENSOR] = true;
+        this.stall_s = 0; return;
+      }
+      this.amps_bad_s = 0; AA[AL.CURRENT_SENSOR] = false;
+      const A = inp.amps, c = this.out_.comp, h = this.out_.heater, now = this.now;
+      const c_on = c ? (now - this.comp_on_since) / 1000.0 : 0;
+      const c_off = c ? 0 : (now - this.comp_off_since) / 1000.0;
+      const h_on = h ? (now - this.heat_on_since) / 1000.0 : 0;
+      const h_off = h ? 0 : (now - this.heat_off_since) / 1000.0;
+
+      if (c && A >= s.stall_a) this.stall_s += dt; else this.stall_s = 0;
+      if (this.stall_s >= s.stall_s) {
+        this.stalled = true; this.stall_s = 0; this.stalls++;
+        if (this.stalls >= 3) AA[AL.COMP_STALL] = true;
+      }
+      if (c && c_on >= 300 && A < s.stall_a) { this.stalls = 0; AA[AL.COMP_STALL] = false; }
+
+      if (c && c_on >= 20) {
+        if (A < s.comp_min_a) this.comp_low_s += dt; else { this.comp_low_s = 0; AA[AL.COMP_NO_CURRENT] = false; }
+      }
+      if (this.comp_low_s >= 30) AA[AL.COMP_NO_CURRENT] = true;
+
+      if (h && h_on >= 10) {
+        if (A < s.heater_min_a) this.heat_low_s += dt; else { this.heat_low_s = 0; AA[AL.HEATER_NO_CURRENT] = false; }
+      }
+      if (this.heat_low_s >= 10) AA[AL.HEATER_NO_CURRENT] = true;
+
+      const h_thr = c ? s.comp_max_a + s.heater_min_a : s.heater_min_a;
+      const hs = !h && h_off >= 20 && A > h_thr;
+      this.heat_stuck_s = clampd(this.heat_stuck_s + (hs ? dt : -dt), 0, 60);
+      if (this.heat_stuck_s >= 30) this.heat_stuck_i = true;
+      if (this.heat_stuck_s <= 0) this.heat_stuck_i = false;
+
+      const cs = !c && !h && c_off >= 120 && h_off >= 20 && A > s.off_max_a && A < s.heater_min_a;
+      this.comp_stuck_s = clampd(this.comp_stuck_s + (cs ? dt : -dt), 0, 240);
+      if (this.comp_stuck_s >= 120) this.comp_stuck_i = true;
+      if (this.comp_stuck_s <= 0) this.comp_stuck_i = false;
+    }
+
+    updateTempAlarms(dt) {
+      const s = this.s, A = this.alerts;
+      const have_t = this.src !== SRC.BASELINE && fin(this.ctrl_t);
+      const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
+      if (have_t) {
+        if (this.ctrl_t > s.warm_alarm_f && this.state_ !== ST.DEFROST && this.state_ !== ST.DRIP) this.warm_s += dt;
+        else if (this.ctrl_t < s.warm_alarm_f - 3) { this.warm_s = 0; A[AL.WARM] = false; }
+        if (this.warm_s >= s.warm_alarm_min * 60.0) A[AL.WARM] = true;
+      }
+      if (this.state_ === ST.COOL && have_t) {
+        const on = (this.now - this.comp_on_since) / 1000.0;
+        if (!this.run_mark && on >= 600) { this.run_mark = true; this.run_start_t = this.ctrl_t; }
+        if (this.run_mark && !this.nc_checked && on >= 1800) {
+          this.nc_checked = true;
+          if (this.ctrl_t > this.run_start_t - 0.5 && this.ctrl_t > hi) A[AL.NOT_COOLING] = true;
+        }
+        A[AL.LONG_RUN] = A[AL.LONG_RUN] || on >= s.long_run_h * 3600.0;
+      }
+      const coil_hot = this.evap_ok && this.evap_ > 40 && (this.cab_ok ? this.evap_ > this.cab_ + 15 : this.evap_ > 60);
+      const eh = coil_hot && this.state_ !== ST.DEFROST && this.state_ !== ST.DRIP && this.state_ !== ST.TEST;
+      this.evap_hot_s = clampd(this.evap_hot_s + (eh ? dt : -dt), 0, 1200);
+      if (this.evap_hot_s >= 600) this.heat_stuck_t = true;
+      if (this.evap_hot_s <= 0) this.heat_stuck_t = false;
+      const ci = have_t && this.state_ === ST.IDLE && this.stateSeconds() >= 1800 && this.ctrl_t < lo - 8;
+      this.cold_idle_s = clampd(this.cold_idle_s + (ci ? dt : -dt), 0, 1200);
+      if (this.cold_idle_s >= 600) this.comp_stuck_t = true;
+      if (this.cold_idle_s <= 0) this.comp_stuck_t = false;
+      A[AL.HEATER_STUCK] = this.heat_stuck_i || this.heat_stuck_t;
+      A[AL.COMP_STUCK] = this.comp_stuck_i || this.comp_stuck_t;
+    }
+
+    step(inp) {
+      const s = this.s, p = this.p, A = this.alerts;
+      this.now = inp.now_ms;
+      let dt = (this.now >= this.last) ? (this.now - this.last) / 1000.0 : 0;
+      if (dt > 3600) dt = 0;
+      this.last = this.now;
+      p.wall_since_defrost_s += dt;
+      this.updateSensors(inp, dt);
+      if (this.cab_ok) { this.src = SRC.CAB; this.ctrl_t = this.cab_; }
+      else if (s.backup_sensor && this.bak_ok) { this.src = SRC.BACKUP; this.ctrl_t = this.bak_; }
+      else { this.src = SRC.BASELINE; this.ctrl_t = NaN; }
+      A[AL.FALLBACK] = (this.src === SRC.BASELINE) && this.state_ !== ST.STARTUP;
+      const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
+      if (this.src !== SRC.BASELINE) {
+        if (this.ctrl_t >= hi) this.demand = true; else if (this.ctrl_t <= lo) this.demand = false;
+      }
+      this.updateCurrent(inp, dt);
+      this.updateTempAlarms(dt);
+
+      const ss = this.stateSeconds();
+      const fb_on = (blReady(p.bl) ? p.bl.on_s : 1200.0) * s.fallback_bias;
+      const fb_off = (blReady(p.bl) && p.bl.off_s > 0 ? p.bl.off_s : 1200.0) / s.fallback_bias;
+      switch (this.state_) {
+        case ST.TEST:
+          if (this.now >= this.test_end || this.stalled) this.cmdEndTest();
+          break;
+        case ST.STARTUP:
+          if (ss >= s.startup_delay_s) this.enter(ST.IDLE);
+          break;
+        case ST.IDLE: {
+          if (this.force_defrost || this.defrostDue()) { this.count_next_off = false; this.enter(ST.DEFROST); break; }
+          const off = (this.now - this.comp_off_since) / 1000.0;
+          const want = (this.src !== SRC.BASELINE) ? this.demand : (off >= fb_off);
+          if (want && off >= s.min_off_s) this.enter(ST.COOL);
+          break;
+        }
+        case ST.COOL: {
+          const on = (this.now - this.comp_on_since) / 1000.0;
+          p.run_since_defrost_s += dt;
+          if (this.stalled) { this.stalled = false; this.count_next_off = false; this.enter(ST.IDLE); break; }
+          if (this.force_defrost || this.defrostDue()) { this.count_next_off = false; this.enter(ST.DEFROST); break; }
+          const stop = (this.src !== SRC.BASELINE) ? !this.demand : (on >= fb_on);
+          if (stop && on >= s.min_on_s) {
+            if (this.src !== SRC.BASELINE) { this.recordOnTime(on); A[AL.NOT_COOLING] = false; A[AL.LONG_RUN] = false; }
+            this.count_next_off = (this.src !== SRC.BASELINE);
+            this.enter(ST.IDLE);
+          }
+          break;
+        }
+        case ST.DEFROST: {
+          if (this.out_.heater) this.heat_on_s += dt;
+          let done = false, timeout = false;
+          if (this.end_defrost) done = true;
+          else if (this.evap_ok && this.evap_ >= s.defrost_end_f) done = true;
+          else if (!this.evap_ok && this.heat_on_s >= this.defrostHeatLimitS()) done = true;
+          if (!done && ss >= s.defrost_max_min * 60) { done = true; timeout = true; }
+          if (done) {
+            if (!timeout && !this.end_defrost && this.evap_ok) { this.recordHeatTime(this.heat_on_s); this.timeouts = 0; A[AL.DEFROST_TIMEOUT] = false; }
+            if (timeout && this.evap_ok && ++this.timeouts >= 2) A[AL.DEFROST_TIMEOUT] = true;
+            p.run_since_defrost_s = 0; p.wall_since_defrost_s = 0;
+            this.force_defrost = this.end_defrost = false;
+            this.enter(ST.DRIP);
+          }
+          break;
+        }
+        case ST.DRIP:
+          if (ss >= s.drip_min * 60) this.enter(ST.IDLE);
+          break;
+        default: this.enter(ST.IDLE);
+      }
+      this.stalled = false;
+      const o = { comp: false, heater: false };
+      if (this.state_ === ST.TEST) { o.comp = this.test_comp; o.heater = this.test_heat; }
+      else { o.comp = this.state_ === ST.COOL; o.heater = this.heaterScheduleOn(); }
+      if (o.comp && o.heater) o.heater = false;
+      if (o.comp && !this.comp_) {
+        if (this.count_next_off && this.state_ === ST.COOL) this.recordOffTime((this.now - this.comp_off_since) / 1000.0);
+        this.count_next_off = false; this.comp_on_since = this.now;
+      }
+      if (!o.comp && this.comp_) this.comp_off_since = this.now;
+      if (o.heater && !this.heat_) this.heat_on_since = this.now;
+      if (!o.heater && this.heat_) this.heat_off_since = this.now;
+      this.comp_ = o.comp; this.heat_ = o.heater; this.out_ = o;
+      return o;
+    }
+
+    cmdDefrost() {
+      if (this.state_ === ST.STARTUP) { this.refusal = 'still starting up'; return false; }
+      if (this.state_ === ST.TEST) { this.refusal = 'relay test running'; return false; }
+      if (this.state_ === ST.DEFROST || this.state_ === ST.DRIP) { this.refusal = 'already defrosting'; return false; }
+      this.force_defrost = true; return true;
+    }
+    cmdEndDefrost() {
+      if (this.state_ !== ST.DEFROST) { this.refusal = 'not defrosting'; return false; }
+      this.end_defrost = true; return true;
+    }
+    cmdTest(comp, heater, seconds) {
+      if (comp && heater) { this.refusal = 'one relay at a time'; return false; }
+      if (!comp && !heater) { this.refusal = 'nothing selected'; return false; }
+      if (comp && !this.comp_ && idiv(this.now - this.comp_off_since, 1000) < this.s.min_off_s) {
+        this.refusal = 'compressor is resting (min off time)'; return false;
+      }
+      if (seconds < 1) seconds = 1; if (seconds > 120) seconds = 120; if (heater && seconds > 60) seconds = 60;
+      this.test_comp = comp; this.test_heat = heater; this.test_end = this.now + seconds * 1000;
+      this.count_next_off = false; this.force_defrost = this.end_defrost = false;
+      this.enter(ST.TEST); return true;
+    }
+    cmdEndTest() { this.test_comp = this.test_heat = false; if (this.state_ === ST.TEST) this.enter(ST.IDLE); }
+  }
+
+  // ---------------------------------------------------------------- model
+  const SF = { OK: 0, OPEN: 1, SHORT: 2, DRIFT: 3, STUCK: 4 };
+  const CF = { OK: 0, DEAD: 1, STALL: 2 };
+  function defaultFaults() {
+    return { cab: SF.OK, cab_drift_f: 10.0, evap: SF.OK, backup: SF.OK, backup_present: false,
+      current_dead: false, heater_open: false, comp: CF.OK, comp_relay_stuck: false, heat_relay_stuck: false };
+  }
+  class FreezerModel {
+    constructor() { this.p = { ambient_f: 70.0, doors_per_day: 6.0, humidity: 1.0 }; this.f = defaultFaults(); this.reset(); }
+    noise(amp) {
+      this.rng = (Math.imul(this.rng, 1664525) + 1013904223) >>> 0;
+      return ((this.rng >>> 8) / 16777216.0 - 0.5) * 2.0 * amp;
+    }
+    reset(cab = 0.0, evap = -5.0, frost0 = 0.3) {
+      this.cab_t = cab; this.evap_t = evap; this.frost = frost0; this.rng = 12345;
+      this.comp_run = false; this.heat_on = false; this.comp_run_s = 0; this.door_s = 0;
+      this.next_door_s = this.p.doors_per_day > 0 ? 86400.0 / this.p.doors_per_day : 1e12;
+      this.stuck_set = false; this.stuck_cab = 0;
+      this.r_cab = cab; this.r_evap = evap; this.r_bak = NaN; this.r_amps = 0;
+    }
+    doorOpen() { this.cab_t += 1.5; this.frost += 0.02 * this.p.humidity; this.door_s = 30; }
+    step(dt_total, relay_comp, relay_heat) {
+      const f = this.f, p = this.p;
+      while (dt_total > 0) {
+        const dt = dt_total > 1.0 ? 1.0 : dt_total;
+        dt_total -= dt;
+        const comp_power = relay_comp || f.comp_relay_stuck;
+        const heat_power = relay_heat || f.heat_relay_stuck;
+        const fan = comp_power;
+        this.comp_run = comp_power && f.comp === CF.OK;
+        this.heat_on = heat_power && !f.heater_open;
+        this.comp_run_s = comp_power ? this.comp_run_s + dt : 0;
+        if (p.doors_per_day > 0) {
+          this.next_door_s -= dt;
+          if (this.next_door_s <= 0) { this.doorOpen(); this.next_door_s = 86400.0 / p.doors_per_day; }
+        }
+        if (this.door_s > 0) this.door_s -= dt;
+        const eff = 1.0 / (1.0 + this.frost * 0.8);
+        let de = 0;
+        if (this.comp_run) de += 0.01 * (-25.0 - this.evap_t);
+        if (fan) de += 0.004 * eff * (this.cab_t - this.evap_t); else de += 0.0005 * (this.cab_t - this.evap_t);
+        if (this.heat_on) de += 0.15;
+        let new_e = this.evap_t + de * dt;
+        if (this.heat_on && this.frost > 0 && new_e >= 32.0) {
+          const melt = dt / 480.0;
+          this.frost = this.frost > melt ? this.frost - melt : 0;
+          if (this.frost > 0) new_e = 32.0;
+        }
+        if (this.comp_run && this.evap_t < 32.0) this.frost += dt / (8.0 * 3600.0) * p.humidity;
+        if (new_e > 80) new_e = 80;
+        let dc = (p.ambient_f - this.cab_t) / 36000.0;
+        if (fan) dc -= 0.0003 * eff * (this.cab_t - this.evap_t); else dc -= 0.00002 * (this.cab_t - this.evap_t);
+        if (this.heat_on) dc += 0.0004;
+        this.cab_t += dc * dt;
+        this.evap_t = new_e;
+      }
+      if (f.cab !== SF.STUCK) this.stuck_set = false;
+      switch (f.cab) {
+        case SF.OPEN: case SF.SHORT: this.r_cab = NaN; break;
+        case SF.DRIFT: this.r_cab = this.cab_t + f.cab_drift_f + this.noise(0.1); break;
+        case SF.STUCK:
+          if (!this.stuck_set) { this.stuck_cab = this.r_cab; this.stuck_set = true; }
+          this.r_cab = this.stuck_cab; break;
+        default: this.r_cab = this.cab_t + this.noise(0.1);
+      }
+      this.r_evap = (f.evap === SF.OK) ? this.evap_t + this.noise(0.1) : NaN;
+      if (!f.backup_present) this.r_bak = NaN;
+      else this.r_bak = (f.backup === SF.OK) ? this.cab_t + 0.5 + this.noise(0.1) : NaN;
+      let a = 0;
+      const comp_power = relay_comp || f.comp_relay_stuck;
+      if (comp_power) {
+        a += 0.15;
+        if (f.comp === CF.STALL) a += 6.0;
+        else if (f.comp === CF.OK) a += (this.comp_run_s <= 1.0) ? 5.5 : 1.0;
+      }
+      if (this.heat_on) a += 3.3;
+      if (this.door_s > 0) a += 0.3;
+      a += this.noise(0.02);
+      if (a < 0) a = 0;
+      this.r_amps = f.current_dead ? NaN : a;
+    }
+  }
+
+  const FC = { ST, STATE_NAMES, SRC, SRC_NAMES, ALERT_CODES, ALERT_TEXT, CRITICAL, AL, SF, CF,
+    defaultSettings, defaultFaults, newPersist, blReady, Controller, FreezerModel };
+  if (typeof module !== 'undefined' && module.exports) module.exports = FC; else root.FC = FC;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+// Demo backend: runs the freezer model + control core in the browser and
+// answers the same API calls the ESP32 answers, so the real web app can be
+// played with before any hardware exists.
+(function () {
+  'use strict';
+  const FC = window.FC;
+  const MAX_HIST = 7 * 24 * 60;
+
+  class SimRunner {
+    constructor() { this.settings = FC.defaultSettings(); this.reset(); }
+
+    reset() {
+      this.m = new FC.FreezerModel();
+      this.m.reset(0.0, -5.0, 0.3);
+      this.c = new FC.Controller();
+      Object.assign(this.c.s, this.settings);
+      this.c.begin(0, null);
+      this.t = 0; this.speed = 60; this.comp = false; this.heat = false;
+      this.hist = []; this.events = []; this.prevMask = 0; this.prevState = FC.ST.STARTUP;
+      this.outageUntil = -1; this.saved = JSON.parse(JSON.stringify(this.c.p));
+      this.epoch0 = Date.now() - 30 * 3600 * 1000;
+      this.minuteAcc = null;
+      this.log('info', 'Simulated freezer powered on');
+      // Pre-run 30 simulated hours so there's history and a learned baseline.
+      for (let i = 0; i < 30 * 3600; i++) this.stepOnce();
+      this.log('info', 'Demo ready: 30 h of simulated history');
+    }
+
+    now() { return this.epoch0 + this.t; }
+    log(k, m) { this.events.unshift({ t: this.now(), k, m }); if (this.events.length > 150) this.events.pop(); }
+
+    tick(realMs) {
+      let steps = Math.round(this.speed * realMs / 1000);
+      steps = Math.min(steps, 20000);
+      this._frac = (this._frac || 0) + (this.speed * realMs / 1000 - Math.round(this.speed * realMs / 1000));
+      if (this._frac >= 1) { steps++; this._frac -= 1; }
+      for (let i = 0; i < steps; i++) this.stepOnce();
+    }
+
+    stepOnce() {
+      this.t += 1000;
+      const m = this.m;
+      if (this.outageUntil > 0 && this.t < this.outageUntil) {
+        this.comp = this.heat = false;
+        m.step(1.0, false, false);
+        this.sample(true);
+        return;
+      }
+      if (this.outageUntil > 0) {
+        const mins = Math.round((this.t - this.outageStart) / 60000);
+        this.outageUntil = -1;
+        this.c = new FC.Controller();
+        Object.assign(this.c.s, this.settings);
+        this.c.begin(this.t, this.saved);
+        this.prevState = FC.ST.STARTUP; this.prevMask = 0;
+        this.log('info', `Power restored after ${mins} min (controller rebooted, settings and baseline kept)`);
+      }
+      m.step(1.0, this.comp, this.heat);
+      const o = this.c.step({ now_ms: this.t, cab_f: m.r_cab, evap_f: m.r_evap, backup_f: m.r_bak, amps: m.r_amps });
+      this.comp = o.comp; this.heat = o.heater;
+      const st = this.c.state_;
+      if (st !== this.prevState) {
+        if (st === FC.ST.DEFROST) this.log('state', 'Defrost started');
+        else if (this.prevState === FC.ST.DEFROST) this.log('state', `Defrost ended after ${Math.round((this.t - this._defStart) / 60000)} min`);
+        else if (st === FC.ST.TEST) this.log('state', 'Relay test');
+        else if (st === FC.ST.IDLE && this.prevState === FC.ST.STARTUP) this.log('state', 'Startup delay over, control running');
+        if (st === FC.ST.DEFROST) this._defStart = this.t;
+        this.prevState = st;
+      }
+      const mask = this.c.alertMask();
+      if (mask !== this.prevMask) {
+        for (let i = 0; i < FC.ALERT_CODES.length; i++) {
+          const on = (mask >>> i) & 1, was = (this.prevMask >>> i) & 1;
+          if (on && !was) this.log('alert', FC.ALERT_TEXT[i]);
+          if (!on && was) this.log('clear', 'Cleared: ' + FC.ALERT_TEXT[i]);
+        }
+        this.prevMask = mask;
+      }
+      if (this.t % 600000 === 0) this.saved = JSON.parse(JSON.stringify(this.c.p));
+      this.sample(false);
+    }
+
+    sample(outage) {
+      const m = this.m;
+      let a = this.minuteAcc;
+      if (!a) a = this.minuteAcc = { n: 0, cab: 0, cabn: 0, evap: 0, evapn: 0, amps: 0, st: 0 };
+      a.n++;
+      if (!outage && isFinite(m.r_cab)) { a.cab += m.r_cab; a.cabn++; }
+      if (!outage && isFinite(m.r_evap)) { a.evap += m.r_evap; a.evapn++; }
+      if (!outage && isFinite(m.r_amps)) a.amps = Math.max(a.amps, m.r_amps);
+      a.st = outage ? 9 : this.c.state_;
+      if (this.t % 60000 === 0) {
+        this.hist.push({
+          cab: a.cabn ? a.cab / a.cabn : null, evap: a.evapn ? a.evap / a.evapn : null,
+          amps: outage || this.m.f.current_dead ? null : a.amps, st: a.st,
+        });
+        if (this.hist.length > MAX_HIST) this.hist.shift();
+        this.minuteAcc = null;
+      }
+    }
+
+    outage(min) {
+      if (this.outageUntil > 0) return 'already out';
+      this.saved = JSON.parse(JSON.stringify(this.c.p));
+      this.outageStart = this.t;
+      this.outageUntil = this.t + min * 60000;
+      this.log('info', `Power cut for ${min} min (simulated)`);
+      return `power cut for ${min} min`;
+    }
+  }
+
+  const sim = new SimRunner();
+  let last = performance.now();
+  setInterval(() => { const n = performance.now(); sim.tick(Math.min(n - last, 1000)); last = n; }, 100);
+
+  const r1 = (v, d = 1) => (v == null || !isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
+
+  function state() {
+    const c = sim.c, m = sim.m, bl = c.p.bl, out = sim.outageUntil > 0;
+    const alerts = [];
+    FC.ALERT_CODES.forEach((code, i) => { if (c.alerts[i]) alerts.push(code); });
+    return {
+      fw: '1.0.0-demo', sim: true, demo: true, speed: sim.speed, up: Math.floor(sim.t / 1000),
+      time: sim.now(), outage: out,
+      st: out ? 'POWER OUT' : FC.STATE_NAMES[c.state_], st_s: c.stateSeconds(),
+      src: FC.SRC_NAMES[c.src],
+      cab: out ? null : r1(m.r_cab), evap: out ? null : r1(m.r_evap),
+      bak: out || !sim.settings.backup_sensor ? null : r1(m.r_bak),
+      amps: out || !sim.settings.current_sensor ? null : r1(m.r_amps, 2),
+      comp: sim.comp ? 1 : 0, heat: sim.heat ? 1 : 0,
+      sp: c.s.setpoint_f, diff: c.s.diff_f, warm: c.s.warm_alarm_f,
+      def_h: r1(c.hoursToDefrost(), 2),
+      alerts, stalls: c.stalls,
+      bl: { on: r1(bl.on_s / 60), off: r1(bl.off_s / 60), heat: r1(bl.heat_s / 60), n: bl.cycles, ready: FC.blReady(bl) },
+      net: { rssi: -58, ip: 'demo', ntfy: !!sim.settings.ntfy_topic, hb: !!sim.settings.hc_url },
+      reset: 'poweron', stage: 3,
+      model: { cab: r1(m.cab_t, 2), evap: r1(m.evap_t, 2), frost: r1(m.frost, 2), ambient: m.p.ambient_f, doors: m.p.doors_per_day },
+      faults: m.f,
+    };
+  }
+
+  function history(h) {
+    const want = Math.min(Math.round(h * 60), sim.hist.length);
+    const src = sim.hist.slice(sim.hist.length - want);
+    const step = Math.max(1, Math.ceil(src.length / 600));
+    const out = { step: step * 60, end: sim.now(), cab: [], evap: [], amps: [], st: [] };
+    for (let i = 0; i < src.length; i += step) {
+      const seg = src.slice(i, i + step);
+      const avg = (k) => { const v = seg.map((x) => x[k]).filter((x) => x != null); return v.length ? r1(v.reduce((a, b) => a + b, 0) / v.length, 2) : null; };
+      const amps = seg.map((x) => x.amps).filter((x) => x != null);
+      out.cab.push(avg('cab')); out.evap.push(avg('evap'));
+      out.amps.push(amps.length ? r1(Math.max(...amps), 2) : null);
+      out.st.push(seg[seg.length - 1].st);
+    }
+    return out;
+  }
+
+  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000 };
+  Object.assign(sim.settings, NET_DEFAULTS);
+
+  function settings() { return Object.assign({}, sim.settings); }
+  function saveSettings(obj) {
+    Object.assign(sim.settings, obj);
+    const core = FC.defaultSettings();
+    for (const k in core) if (k in sim.settings) sim.c.s[k] = sim.settings[k];
+    sim.m.f.backup_present = !!sim.settings.backup_sensor || sim.m.f.backup_present;
+    sim.log('info', 'Settings saved');
+    return settings();
+  }
+
+  function cmd(c, a = {}) {
+    const ctl = sim.c, m = sim.m;
+    const res = (ok, msg) => ({ ok, msg });
+    switch (c) {
+      case 'defrost': return ctl.cmdDefrost() ? (sim.log('info', 'Manual defrost requested'), res(true, 'Defrost starting')) : res(false, ctl.refusal);
+      case 'end_defrost': return ctl.cmdEndDefrost() ? res(true, 'Ending defrost') : res(false, ctl.refusal);
+      case 'test_comp': return ctl.cmdTest(true, false, a.s || 10) ? res(true, 'Compressor relay on') : res(false, ctl.refusal);
+      case 'test_heat': return ctl.cmdTest(false, true, a.s || 10) ? res(true, 'Heater relay on') : res(false, ctl.refusal);
+      case 'end_test': ctl.cmdEndTest(); return res(true, 'Test ended');
+      case 'cal_ice': case 'cal_point': case 'cal_reset': return res(true, 'Calibration is simulated in the demo (sensors are perfect here)');
+      case 'ntfy_test': return res(!!sim.settings.ntfy_topic, sim.settings.ntfy_topic ? 'Demo: a test notification would be sent now' : 'Set a topic first');
+      case 'reboot': sim.outage(0.05); return res(true, 'Rebooting');
+      case 'sim_speed': sim.speed = Math.max(1, Math.min(3600, Number(a.v) || 1)); return res(true, `Speed ${sim.speed}×`);
+      case 'sim_door': m.doorOpen(); sim.log('info', 'Door opened (simulated)'); return res(true, 'Door opened');
+      case 'sim_frost': m.frost += Number(a.v) || 0.5; sim.log('info', 'Added frost to the coil'); return res(true, 'Frost added');
+      case 'sim_ambient': m.p.ambient_f = Number(a.v); return res(true, `Room ${m.p.ambient_f}°F`);
+      case 'sim_doors': m.p.doors_per_day = Number(a.v); return res(true, `${m.p.doors_per_day} openings/day`);
+      case 'sim_outage': return res(true, sim.outage(Number(a.v) || 30));
+      case 'sim_fault': {
+        const k = a.k, v = a.v;
+        if (!(k in m.f)) return res(false, 'unknown fault');
+        m.f[k] = typeof m.f[k] === 'boolean' ? !!v : Number(v);
+        if (k === 'backup_present' && v) { sim.settings.backup_sensor = true; ctl.s.backup_sensor = true; }
+        sim.log('info', `Fault injected: ${k} = ${v}`);
+        return res(true, 'Fault set');
+      }
+      case 'sim_clear': {
+        const keepBackup = m.f.backup_present;
+        m.f = FC.defaultFaults(); m.f.backup_present = keepBackup;
+        sim.log('info', 'All faults cleared'); return res(true, 'Faults cleared');
+      }
+      case 'sim_reset': sim.reset(); return res(true, 'Simulation restarted');
+      default: return res(false, 'unknown command');
+    }
+  }
+
+  window.FC_API = {
+    state: async () => state(),
+    history: async (h) => history(h),
+    events: async () => ({ events: sim.events.slice(0, 100) }),
+    settings: async () => settings(),
+    saveSettings: async (o) => saveSettings(o),
+    cmd: async (c, a) => cmd(c, a),
+  };
+})();
+
+</script>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+async function j(url, opt) { const r = await fetch(url, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opt || {})); if (!r.ok) throw new Error(r.status); return r.json(); }
+const HTTP = {
+  state: () => j('/api/state'), history: (h) => j('/api/history?h=' + h), events: () => j('/api/events'),
+  settings: () => j('/api/settings'), saveSettings: (o) => j('/api/settings', { method: 'POST', body: JSON.stringify(o) }),
+  cmd: (c, a) => j('/api/cmd', { method: 'POST', body: JSON.stringify(Object.assign({ c }, a || {})) }),
+};
+const API = window.FC_API || HTTP;
+const DEMO = !!window.FC_API;
+
+const STATE_UI = {
+  STARTUP: ['Starting up', 'var(--idle)'], IDLE: ['Idle', 'var(--idle)'], COOL: ['Cooling', 'var(--cool)'],
+  DEFROST: ['Defrosting', 'var(--defrost)'], DRIP: ['Draining', 'var(--drip)'], TEST: ['Relay test', 'var(--test)'],
+  'POWER OUT': ['Power out', 'var(--out)'],
+};
+const ST_COL = ['var(--idle)', null, 'var(--cool)', 'var(--defrost)', 'var(--drip)', 'var(--test)'];
+const ALERT_TEXT = {
+  SENSOR_CAB: 'Cabinet sensor fault', SENSOR_EVAP: 'Coil sensor fault', SENSOR_BACKUP: 'Backup sensor not reading',
+  SENSOR_MISMATCH: 'Cabinet and backup sensors disagree', FALLBACK: 'No temperature sensor: running the learned pattern',
+  WARM: 'Freezer too warm', NOT_COOLING: 'Compressor running but not cooling', LONG_RUN: 'Compressor running nonstop',
+  DEFROST_TIMEOUT: 'Defrost keeps hitting its time limit', HEATER_NO_CURRENT: 'Heater on but drawing no current',
+  HEATER_STUCK: 'Heater on when it should be off', COMP_NO_CURRENT: 'Compressor on but drawing no current',
+  COMP_STUCK: 'Compressor on when it should be off', COMP_STALL: 'Compressor stalling on start',
+  CURRENT_SENSOR: 'Current sensor not reading',
+};
+let S = null, view = 'live', histH = 24, lastHist = 0, lastSpark = 0, lastEv = 0, settingsCache = null, dirty = {};
+
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
+function dur(s) { if (s == null) return ''; s = Math.max(0, s | 0); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); if (m < 60) return m + ' min'; const h = Math.floor(m / 60); return h + ' h ' + String(m % 60).padStart(2, '0') + ' m'; }
+function fmtT(v) { return v == null ? '--' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(1); }
+function clock(ms) { const d = new Date(ms); return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+function dayClock(ms) { const d = new Date(ms); const today = new Date(); const same = d.toDateString() === today.toDateString(); return (same ? '' : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ') + clock(ms); }
+
+async function cmd(c, a) {
+  try { const r = await API.cmd(c, a); toast(r.msg || (r.ok ? 'Done' : 'Refused')); poll(); return r; }
+  catch (e) { toast('Not reachable'); }
+}
+
+// ---------------------------------------------------------------- live
+function renderLive() {
+  const s = S;
+  const [label, col] = STATE_UI[s.st] || [s.st, 'var(--idle)'];
+  $('stChip').innerHTML = `<i style="background:${col}"></i><span>${esc(label)}</span>`;
+  $('stTime').textContent = s.st === 'POWER OUT' ? '' : 'for ' + dur(s.st_s);
+  const t = s.src === 'backup' ? s.bak : s.cab;
+  $('bigT').textContent = s.src === 'baseline' ? '--' : fmtT(t);
+  $('srcNote').textContent = s.src === 'backup' ? 'From the backup sensor (cabinet sensor fault)'
+    : s.src === 'baseline' ? 'No working temperature sensor: running the learned on/off pattern'
+    : `Target ${fmtT(s.sp)}°F, compressor runs ${fmtT(s.sp - s.diff / 2)} to ${fmtT(s.sp + s.diff / 2)}°F`;
+  // band
+  const lo = s.sp - 12, hi = Math.max(s.warm + 4, s.sp + 20), pos = (v) => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
+  const z0 = pos(s.sp - s.diff / 2), z1 = pos(s.sp + s.diff / 2);
+  $('bZone').style.left = z0 + '%'; $('bZone').style.width = (z1 - z0) + '%';
+  $('bWarm').style.left = pos(s.warm) + '%';
+  const mk = $('bMark');
+  if (t == null || s.src === 'baseline') mk.style.display = 'none';
+  else { mk.style.display = ''; mk.style.left = pos(t) + '%'; mk.style.background = col; }
+  let labs = $('band').querySelectorAll('.lab'); labs.forEach((l) => l.remove());
+  for (const [v, txt] of [[s.sp, 'target'], [s.warm, 'alarm ' + Math.round(s.warm) + '°']]) {
+    const l = document.createElement('div'); l.className = 'lab'; l.style.left = pos(v) + '%'; l.textContent = txt; $('band').appendChild(l);
+  }
+  $('sEvap').textContent = s.evap == null ? '--' : fmtT(s.evap) + '°';
+  $('sAmps').textContent = s.amps == null ? '--' : s.amps.toFixed(2) + ' A';
+  $('sDef').textContent = s.st === 'DEFROST' ? 'now' : s.def_h == null ? '--' : s.def_h < 1 ? Math.round(s.def_h * 60) + ' min' : s.def_h.toFixed(1) + ' h';
+  // alerts
+  const ab = $('alertBox');
+  if (s.alerts.length) {
+    ab.innerHTML = `<div class="card alert"><div class="cardh">${s.alerts.length === 1 ? 'Problem' : s.alerts.length + ' problems'}</div><ul>${s.alerts.map((a) => `<li>${esc(ALERT_TEXT[a] || a)}</li>`).join('')}</ul></div>`;
+  } else ab.innerHTML = `<div class="card"><div class="allok"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Everything looks normal</div></div>`;
+  $('bDefrost').disabled = ['DEFROST', 'DRIP', 'STARTUP', 'TEST', 'POWER OUT'].includes(s.st);
+  $('bEndDefrost').hidden = s.st !== 'DEFROST';
+  const n = s.net || {};
+  const rows = [
+    ['Control from', s.src === 'cab' ? 'cabinet sensor' : s.src === 'backup' ? 'backup sensor' : 'learned pattern'],
+    ['Compressor / heater', (s.comp ? 'on' : 'off') + ' / ' + (s.heat ? 'on' : 'off')],
+    ['Baseline', s.bl.ready ? `ready (${s.bl.n} cycles)` : `learning (${s.bl.n}/20 cycles)`],
+    ['Uptime', dur(s.up)],
+    ['Last restart', { poweron: 'power on', brownout: 'BROWNOUT', panic: 'crash', watchdog: 'watchdog', sw: 'software', other: 'other' }[s.reset] || s.reset],
+    ['WiFi', DEMO ? 'demo' : (n.rssi ? n.rssi + ' dBm' : 'off') + (n.ip ? ' · ' + n.ip : '')],
+    ['Phone alerts', n.ntfy ? 'on' : 'not set up'], ['Heartbeat', n.hb ? 'on' : 'not set up'],
+    ['Firmware', s.fw + (s.stage ? ' · stage ' + s.stage : '')],
+  ];
+  $('health').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+}
+
+// ---------------------------------------------------------------- charts
+function chart(el, d, o) {
+  const svg = el.querySelector('svg'), W = el.clientWidth, H = el.clientHeight;
+  if (!W || !H || !d || !d.st.length) { svg.innerHTML = ''; return; }
+  const narrow = W < 420, padL = 34, padR = 8, padT = 8, padB = 22, iw = W - padL - padR, ih = H - padT - padB;
+  const n = d.st.length, xs = (i) => padL + (n <= 1 ? 0 : i / (n - 1) * iw);
+  const series = o.series.map((sr) => ({ ...sr, v: d[sr.k] }));
+  let all = []; series.forEach((sr) => sr.v.forEach((v) => { if (v != null) all.push(v); }));
+  (o.extra || []).forEach((v) => all.push(v));
+  if (!all.length) all = [0, 1];
+  let lo = Math.min(...all), hi = Math.max(...all);
+  if (o.min != null) lo = Math.min(lo, o.min);
+  if (hi - lo < (o.minSpan || 4)) { const m = (hi + lo) / 2; lo = m - (o.minSpan || 4) / 2; hi = m + (o.minSpan || 4) / 2; }
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const ys = (v) => padT + ih - (v - lo) / (hi - lo) * ih;
+  let g = '';
+  // state bands
+  const bw = iw / Math.max(1, n - 1);
+  let i0 = 0;
+  for (let i = 1; i <= n; i++) {
+    if (i === n || d.st[i] !== d.st[i0]) {
+      const st = d.st[i0], col = st === 9 ? 'var(--out)' : ST_COL[st];
+      if (col) g += `<rect x="${xs(i0) - bw / 2}" y="${padT}" width="${(i - i0) * bw}" height="${ih}" fill="${col}" opacity="${st === 2 ? 0.13 : st === 9 ? 0.35 : 0.28}"/>`;
+      i0 = i;
+    }
+  }
+  if (o.zone) g += `<rect x="${padL}" y="${ys(o.zone[1])}" width="${iw}" height="${Math.max(0, ys(o.zone[0]) - ys(o.zone[1]))}" fill="var(--acc)" opacity=".07"/>`;
+  // grid + labels
+  const step = niceStep((hi - lo) / (narrow ? 3 : 4));
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    const y = ys(v);
+    g += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${Math.round(v * 10) / 10}</text>`;
+  }
+  const span = (n - 1) * d.step / 3600, xt = narrow ? 3 : 5;
+  for (let k = 0; k <= xt; k++) {
+    const i = Math.round(k / xt * (n - 1)), ago = span * (1 - k / xt);
+    const txt = k === xt ? 'now' : ago >= 48 ? Math.round(ago / 24) + 'd' : Math.round(ago) + 'h';
+    g += `<text x="${xs(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === xt ? 'end' : 'middle'}" font-size="11" fill="var(--muted)">${txt}</text>`;
+  }
+  for (const sr of series) {
+    let p = '', pen = false;
+    sr.v.forEach((v, i) => { if (v == null) { pen = false; return; } p += (pen ? 'L' : 'M') + xs(i).toFixed(1) + ' ' + ys(v).toFixed(1); pen = true; });
+    g += `<path d="${p}" fill="none" stroke="${sr.c}" stroke-width="${sr.w || 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = g;
+}
+function niceStep(x) { const e = Math.pow(10, Math.floor(Math.log10(x))), f = x / e; return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * e; }
+
+let sparkData = null, histData = null;
+async function loadSpark() { try { sparkData = await API.history(6); drawSpark(); } catch (e) {} }
+function drawSpark() { if (!S || !sparkData) return; chart($('spark'), sparkData, { series: [{ k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], extra: [S.sp - S.diff / 2, S.sp + S.diff / 2] }); }
+async function loadHist() { try { histData = await API.history(histH); drawHist(); } catch (e) {} }
+function drawHist() {
+  if (!histData || !S) return;
+  chart($('histT'), histData, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2] });
+  chart($('histA'), histData, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1 });
+  const b = S.bl;
+  $('blState').textContent = b.ready ? 'ready' : `learning ${b.n}/20`;
+  $('blKv').innerHTML = [['Compressor on', b.on ? b.on.toFixed(0) + ' min' : '--'], ['Compressor off', b.off ? b.off.toFixed(0) + ' min' : '--'], ['Defrost heater time', b.heat ? b.heat.toFixed(0) + ' min' : '--'], ['Cycles learned', b.n]].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+}
+const ro = new ResizeObserver(() => { drawSpark(); drawHist(); });
+ro.observe($('spark')); ro.observe($('histT'));
+
+// ---------------------------------------------------------------- log
+async function loadEvents() {
+  try {
+    const r = await API.events();
+    $('evList').innerHTML = r.events.length ? r.events.map((e) => `<div class="ev ${esc(e.k)}"><time>${esc(e.t > 1e12 ? dayClock(e.t) : dur(e.t) + ' up')}</time><span>${esc(e.m)}</span></div>`).join('') : '<p class="muted">Nothing yet.</p>';
+  } catch (e) {}
+}
+
+// ---------------------------------------------------------------- settings
+const SCHEMA = [
+  { g: 'Temperature', items: [
+    ['setpoint_f', 'Target temperature', 'num', '°F', 0.5, 'Freezers usually run at 0°F.'],
+    ['diff_f', 'Swing', 'num', '°F', 0.5, 'Compressor starts half the swing above target and stops half below.'],
+  ] },
+  { g: 'Defrost', items: [
+    ['defrost_interval_h', 'Defrost every', 'num', 'h of run', 0.5, 'Counted in compressor run time, like the stock board.'],
+    ['defrost_end_f', 'End when coil reaches', 'num', '°F', 1],
+    ['defrost_max_min', 'Longest defrost', 'num', 'min', 1],
+    ['drip_min', 'Drain time after', 'num', 'min', 1],
+  ] },
+  { g: 'Alerts', items: [
+    ['warm_alarm_f', 'Too warm above', 'num', '°F', 1],
+    ['warm_alarm_min', 'For at least', 'num', 'min', 5],
+    ['long_run_h', 'Nonstop run alert after', 'num', 'h', 0.5],
+  ] },
+  { g: 'Phone alerts (ntfy)', note: 'Install the ntfy app, subscribe to the same topic, and you\'ll get alerts and can send commands (status, defrost). Treat the topic like a password.', items: [
+    ['ntfy_topic', 'Topic', 'topic'], ['ntfy_server', 'Server', 'text'],
+    ['hc_url', 'Heartbeat URL', 'text', null, null, 'From healthchecks.io. You get alerted if the freezer stops checking in (power loss, crash, WiFi down).'],
+  ], buttons: [['ntfy_test', 'Send test alert']] },
+  { g: 'Display', items: [['bright', 'Brightness', 'range', '%'], ['night_dim', 'Dim at night (11pm to 6am)', 'bool']] },
+  { g: 'Sensors', items: [['backup_sensor', 'Backup sensor (DS18B20) installed', 'bool'], ['current_sensor', 'Current sensor installed', 'bool']], cal: true },
+  { g: 'Relay test', test: true, items: [] },
+  { g: 'Advanced', closed: true, note: 'Defaults follow the Whirlpool tech sheet. Change with care.', items: [
+    ['min_off_s', 'Compressor rest before restart', 'num', 's', 10], ['min_on_s', 'Shortest compressor run', 'num', 's', 10],
+    ['startup_delay_s', 'Delay after power-up', 'num', 's', 10], ['defrost_max_gap_h', 'Defrost at least every', 'num', 'h', 1],
+    ['defrost_cont_min', 'Heater solid on first', 'num', 'min', 1], ['pulse_on_s', 'Then pulse on', 'num', 's', 10], ['pulse_off_s', 'And off', 'num', 's', 10],
+    ['comp_min_a', 'Compressor running draws at least', 'num', 'A', 0.1], ['comp_max_a', 'Compressor normally under', 'num', 'A', 0.1],
+    ['heater_min_a', 'Heater draws at least', 'num', 'A', 0.1], ['off_max_a', 'Everything off draws under', 'num', 'A', 0.1],
+    ['stall_a', 'Stall above', 'num', 'A', 0.1], ['stall_s', 'For', 'num', 's', 1],
+    ['fallback_bias', 'Fallback runs colder by', 'num', '×', 0.05], ['div_r', 'Thermistor divider resistor', 'num', 'Ω', 100],
+    ['sim_mode', 'Simulation mode (relays off; board restarts)', 'bool'], ['sim_speed', 'Simulation speed', 'num', '×', 1],
+  ] },
+];
+function fieldHTML([k, label, type, unit, step, help]) {
+  const v = settingsCache[k];
+  let input;
+  if (type === 'bool') input = `<input type="checkbox" data-k="${k}" ${v ? 'checked' : ''}>`;
+  else if (type === 'range') input = `<input type="range" min="5" max="100" step="5" data-k="${k}" value="${esc(v)}"><span>${esc(v)}%</span>`;
+  else if (type === 'num') input = `<input type="number" inputmode="decimal" step="${step || 'any'}" data-k="${k}" value="${esc(v)}">${unit ? `<span>${esc(unit)}</span>` : ''}`;
+  else input = `<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-k="${k}" value="${esc(v || '')}">`;
+  const wide = type === 'text' || type === 'topic';
+  return `<div class="f ${wide ? 'wide' : ''}"><label>${esc(label)}</label><div class="in">${input}${type === 'topic' ? '<button type="button" id="genTopic" style="flex:none">New</button>' : ''}</div>${help ? `<div class="h">${esc(help)}</div>` : ''}</div>`;
+}
+function renderSettings() {
+  const f = $('setForm');
+  f.innerHTML = SCHEMA.map((sec) => {
+    const body = sec.items.map(fieldHTML).join('') +
+      (sec.cal ? calHTML() : '') + (sec.test ? testHTML() : '') +
+      (sec.buttons ? `<div class="row" style="margin-top:10px">${sec.buttons.map(([c, l]) => `<button type="button" data-c="${c}">${l}</button>`).join('')}</div>` : '');
+    const note = sec.note ? `<p class="muted small" style="margin:0 0 6px">${esc(sec.note)}</p>` : '';
+    return sec.closed ? `<details class="card"><summary>${esc(sec.g)}</summary>${note}${body}</details>` : `<div class="card"><div class="cardh">${esc(sec.g)}</div>${note}${body}</div>`;
+  }).join('');
+  dirty = {}; $('saveBar').hidden = true;
+  const gt = $('genTopic');
+  if (gt) gt.onclick = () => { const a = new Uint8Array(20); crypto.getRandomValues(a); const t = 'fz' + Array.from(a, (x) => 'abcdefghijklmnopqrstuvwxyz'[x % 26]).join(''); const inp = f.querySelector('[data-k=ntfy_topic]'); inp.value = t; mark(inp); toast('New random topic: write it down or copy it into the ntfy app'); };
+}
+function calHTML() {
+  return `<div class="f wide"><label>Calibrate</label><div class="h">Put a sensor in a cup of ice water, wait 3 minutes, then tap its button. For a second point, set its reading to what your thermometer shows right next to it.</div></div>
+  ${['cab', 'evap'].map((s) => `<div class="row" style="margin:8px 0"><button type="button" data-c="cal_ice" data-s="${s}">${s === 'cab' ? 'Cabinet' : 'Coil'} in ice water</button>
+  <div style="display:flex;gap:6px;flex:1 1 200px"><input type="number" step="0.1" placeholder="°F" id="calv_${s}"><button type="button" data-c="cal_point" data-s="${s}" style="flex:none">Set</button></div>
+  <button type="button" data-c="cal_reset" data-s="${s}" class="warn" style="flex:0 1 auto">Reset</button></div>`).join('')}`;
+}
+function testHTML() {
+  return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. The compressor test waits out the 5-minute rest if it just ran.</p>
+  <div class="row"><button type="button" data-c="test_comp">Compressor 10 s</button><button type="button" data-c="test_heat">Heater 10 s</button><button type="button" data-c="end_test">Stop</button></div>`;
+}
+function mark(inp) {
+  const k = inp.dataset.k;
+  let v = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' || inp.type === 'range' ? Number(inp.value) : inp.value.trim();
+  if (inp.type === 'range') inp.nextElementSibling.textContent = v + '%';
+  if (v === settingsCache[k]) delete dirty[k]; else dirty[k] = v;
+  $('saveBar').hidden = !Object.keys(dirty).length;
+}
+$('setForm').addEventListener('input', (e) => { if (e.target.dataset.k) mark(e.target); });
+$('bRevert').onclick = () => renderSettings();
+$('bSave').onclick = async () => { try { settingsCache = await API.saveSettings(dirty); renderSettings(); toast('Saved'); poll(); } catch (e) { toast('Save failed'); } };
+async function loadSettings() { try { settingsCache = await API.settings(); renderSettings(); } catch (e) {} }
+
+// ---------------------------------------------------------------- sim
+const FAULTS = [
+  ['cab', 'Cabinet sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted'], [3, 'Reads 10°F high'], [4, 'Stuck']]],
+  ['evap', 'Coil sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted']]],
+  ['backup_present', 'Backup sensor', [[0, 'Not installed'], [1, 'Installed']]],
+  ['backup', 'Backup sensor health', [[0, 'OK'], [1, 'Disconnected']]],
+  ['current_dead', 'Current sensor', [[0, 'OK'], [1, 'Dead']]],
+  ['heater_open', 'Defrost heater', [[0, 'OK'], [1, 'Burned out']]],
+  ['comp', 'Compressor', [[0, 'OK'], [1, 'Dead'], [2, 'Stalling']]],
+  ['comp_relay_stuck', 'Compressor relay', [[0, 'OK'], [1, 'Welded on']]],
+  ['heat_relay_stuck', 'Heater relay', [[0, 'OK'], [1, 'Welded on']]],
+];
+$('faultGrid').innerHTML = FAULTS.map(([k, l, opts]) => `<div><label for="f_${k}">${l}</label><select id="f_${k}" data-f="${k}">${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>`).join('');
+$('faultGrid').addEventListener('change', (e) => { const k = e.target.dataset.f; if (k) cmd('sim_fault', { k, v: Number(e.target.value) }); });
+$('speedSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) cmd('sim_speed', { v: Number(v) }); });
+$('simAmb').addEventListener('change', (e) => cmd('sim_ambient', { v: Number(e.target.value) }));
+$('simAmb').addEventListener('input', (e) => { $('ambTxt').textContent = e.target.value + '°F'; });
+$('simDoors').addEventListener('change', (e) => cmd('sim_doors', { v: Number(e.target.value) }));
+$('simDoors').addEventListener('input', (e) => { $('doorsTxt').textContent = e.target.value; });
+function renderSim() {
+  const s = S; if (!s.sim) return;
+  document.querySelectorAll('#speedSeg button').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === s.speed));
+  $('spdTxt').textContent = s.speed + '×';
+  if (s.model) {
+    $('tCab').textContent = fmtT(s.model.cab) + '°'; $('tEvap').textContent = fmtT(s.model.evap) + '°'; $('tFrost').textContent = s.model.frost.toFixed(2);
+    const amb = $('simAmb'), dr = $('simDoors');
+    if (document.activeElement !== amb) { amb.value = s.model.ambient; $('ambTxt').textContent = s.model.ambient + '°F'; }
+    if (document.activeElement !== dr) { dr.value = s.model.doors; $('doorsTxt').textContent = s.model.doors; }
+  }
+  if (s.faults) FAULTS.forEach(([k]) => { const el = $('f_' + k); if (el && document.activeElement !== el) el.value = String(Number(s.faults[k])); });
+}
+
+// ---------------------------------------------------------------- wiring
+document.body.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-c]'); if (!b) return;
+  const c = b.dataset.c, s = b.dataset.s;
+  if (c === 'sim_reset' && !confirmTwice(b)) return;
+  if (c === 'cal_point') { const v = Number($('calv_' + s).value); if (!$('calv_' + s).value) return toast('Type the temperature first'); return cmd(c, { s, f: v }); }
+  if (c === 'test_comp' || c === 'test_heat') return cmd(c, { s: 10 });
+  if (c === 'sim_outage') return cmd(c, { v: 30 });
+  cmd(c, s ? { s } : undefined);
+});
+function confirmTwice(b) { if (b.dataset.armed) { delete b.dataset.armed; b.textContent = 'Restart simulation'; return true; } b.dataset.armed = 1; b.textContent = 'Tap again to restart'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Restart simulation'; }, 3000); return false; }
+$('bDefrost').onclick = () => cmd('defrost');
+$('bEndDefrost').onclick = () => cmd('end_defrost');
+document.querySelector('nav.tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) show(b.dataset.v); });
+$('rangeSeg').addEventListener('click', (e) => { const h = e.target.dataset.h; if (!h) return; histH = Number(h); document.querySelectorAll('#rangeSeg button').forEach((x) => x.classList.toggle('on', x === e.target)); loadHist(); });
+function show(v) {
+  view = v;
+  document.querySelectorAll('.view').forEach((x) => x.classList.toggle('on', x.id === 'v-' + v));
+  document.querySelectorAll('nav.tabs button').forEach((x) => x.classList.toggle('on', x.dataset.v === v));
+  if (v === 'hist') loadHist();
+  if (v === 'log') loadEvents();
+  if (v === 'set' && !Object.keys(dirty).length) loadSettings();
+  if (v === 'live') loadSpark();
+  try { history.replaceState(null, '', '#' + v); } catch (e) {}
+  window.scrollTo(0, 0);
+}
+
+async function poll() {
+  try {
+    S = await API.state();
+    $('connDot').classList.remove('off');
+    $('connTxt').textContent = S.demo ? 'demo' : S.sim ? 'sim mode' : 'live';
+    $('demoBar').hidden = !S.demo;
+    $('simTab').hidden = !S.sim;
+    renderLive(); renderSim();
+    const now = Date.now(), fast = S.sim && S.speed >= 60;
+    if (view === 'live' && now - lastSpark > (fast ? 2000 : 30000)) { lastSpark = now; loadSpark(); }
+    if (view === 'hist' && now - lastHist > (fast ? 3000 : 60000)) { lastHist = now; loadHist(); }
+    if (view === 'log' && now - lastEv > (fast ? 2000 : 15000)) { lastEv = now; loadEvents(); }
+  } catch (e) {
+    $('connDot').classList.add('off'); $('connTxt').textContent = 'offline';
+  }
+}
+const start = (location.hash || '#live').slice(1);
+show(['live', 'hist', 'log', 'set', 'sim'].includes(start) ? start : 'live');
+poll();
+setInterval(poll, DEMO ? 700 : 2000);
+}
+</script>
+</body>
+</html>
