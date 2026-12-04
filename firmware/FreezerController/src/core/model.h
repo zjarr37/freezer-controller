@@ -29,6 +29,9 @@ struct Faults {
   uint8_t comp = CF_OK;
   bool comp_relay_stuck = false;
   bool heat_relay_stuck = false;
+  uint8_t door_sensor = SF_OK;  // SF_OK / SF_OPEN (reads as a fault)
+  bool door_stuck_open = false; // door left open
+  bool v5_sag = false;          // 5 V supply sagging
 };
 
 class FreezerModel {
@@ -48,6 +51,9 @@ class FreezerModel {
   double readEvap() const { return r_evap_; }
   double readBackup() const { return r_bak_; }
   double readAmps() const { return r_amps_; }
+  int8_t readDoor() const { return r_door_; }
+  double readV5() const { return r_v5_; }
+  bool doorIsOpen() const { return door_s_ > 0 || f.door_stuck_open; }
 
   bool compRunning() const { return comp_run_; }
   bool heaterOn() const { return heat_on_; }
@@ -59,7 +65,8 @@ class FreezerModel {
   double comp_run_s_ = 0, door_s_ = 0, next_door_s_ = 14400;
   double stuck_cab_ = 0;
   bool stuck_set_ = false;
-  double r_cab_ = 0, r_evap_ = 0, r_bak_ = NAN, r_amps_ = 0;
+  double r_cab_ = 0, r_evap_ = 0, r_bak_ = NAN, r_amps_ = 0, r_v5_ = 5.05;
+  int8_t r_door_ = 0;
 };
 
 }  // namespace fc

@@ -97,6 +97,17 @@ nav.tabs button[hidden]{display:none}
 .simgrid label{font-size:13px;color:var(--muted);display:block;margin-bottom:4px}
 .truth{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;font-size:13px;color:var(--muted)}
 .truth b{display:block;font-size:18px;color:var(--ink);font-variant-numeric:tabular-nums}
+.stats2{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.stats2[hidden]{display:none}.stats2 div{font-size:13px;color:var(--muted)}
+.stats2 b{display:block;font-size:17px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.door-open{color:var(--defrost)!important}
+.tcard{border-color:light-dark(#c9b3e6,#4a3466);background:light-dark(#faf6ff,#1b1428)}
+.tcard .cardh{color:var(--test)}
+.tgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px;font-size:13px;color:var(--muted)}
+.tgrid b{display:block;font-size:17px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{height:8px;border-radius:5px;background:var(--line);overflow:hidden;margin:10px 0 12px}.bar i{display:block;height:100%;background:var(--test)}
+.bbcard{border-color:#d6454566}
+.bbcard .cardh{color:var(--bad)}
 @media(max-width:420px){.simgrid{grid-template-columns:1fr}.f{grid-template-columns:minmax(0,1fr) 112px}}
 @media(prefers-reduced-motion:reduce){.band .mark{transition:none}}
 </style>
@@ -116,12 +127,19 @@ nav.tabs button[hidden]{display:none}
     <div class="muted small" id="srcNote">&nbsp;</div>
     <div class="band" id="band"><div class="track"></div><div class="zone" id="bZone"></div><div class="tick" id="bWarm"></div><div class="mark" id="bMark"></div></div>
     <div class="stats">
-      <div>Coil<b id="sEvap">--</b></div>
+      <div>Evap<b id="sEvap">--</b></div>
       <div>Current<b id="sAmps">--</b></div>
       <div>Next defrost<b id="sDef">--</b></div>
     </div>
+    <div class="stats2" id="stats2" hidden>
+      <div id="s2Door">Door<b id="sDoor">--</b></div>
+      <div id="s2Opens">Opened today<b id="sOpens">--</b></div>
+      <div id="s2V5">5 V supply<b id="sV5">--</b></div>
+    </div>
   </div>
   <div id="alertBox"></div>
+  <div id="testBox"></div>
+  <div id="bbBox"></div>
   <div class="card">
     <div class="cardh"><span>Last 6 hours</span><span class="muted small" id="sparkNote"></span></div>
     <div class="fig" id="spark"><svg></svg></div>
@@ -141,15 +159,21 @@ nav.tabs button[hidden]{display:none}
 
 <section class="view" id="v-hist">
   <div class="card">
-    <div class="seg" id="rangeSeg"><button data-h="6">6 h</button><button data-h="24" class="on">24 h</button><button data-h="72">3 days</button><button data-h="168">7 days</button></div>
+    <div class="seg" id="rangeSeg"><button data-h="1">1h</button><button data-h="6">6h</button><button data-h="24" class="on">24h</button><button data-h="168">7d</button><button data-h="720">1mo</button><button data-h="2160">3mo</button><button data-h="8760">1yr</button></div>
+    <p class="muted small" id="tierNote" style="margin:8px 0 0"></p>
   </div>
   <div class="card">
     <div class="cardh">Temperatures</div>
     <div class="fig tall" id="histT"><svg></svg></div>
-    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:#d1495b"></i>coil</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>cooling</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>defrost</span><span><i style="background:var(--out);opacity:.5;height:10px"></i>power out</span></div>
+    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:var(--acc);opacity:.2;height:10px"></i>min to max</span><span><i style="background:#d1495b"></i>evap</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>cooling</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>defrost</span><span><i style="background:var(--test);height:4px"></i>baseline test</span><span><i style="background:var(--defrost);width:3px;height:10px"></i>door opened</span><span><i style="background:var(--out);opacity:.5;height:10px"></i>power out</span></div>
   </div>
   <div class="card">
-    <div class="cardh">Current draw</div>
+    <div class="cardh"><span>Compressor duty</span><span class="muted small" id="dutyNote"></span></div>
+    <div class="fig short" id="histD"><svg></svg></div>
+    <p class="muted small" style="margin:8px 0 0">Share of time the compressor ran. A slow climb over months points to a worn gasket, dirty condenser or a leak.</p>
+  </div>
+  <div class="card">
+    <div class="cardh">Current draw <span class="muted small">peak</span></div>
     <div class="fig short" id="histA"><svg></svg></div>
   </div>
   <div class="card">
@@ -176,7 +200,7 @@ nav.tabs button[hidden]{display:none}
   </div>
   <div class="card">
     <div class="cardh">What's really happening <span class="muted small">(model, not sensors)</span></div>
-    <div class="truth"><div>Cabinet<b id="tCab">--</b></div><div>Coil<b id="tEvap">--</b></div><div>Frost load<b id="tFrost">--</b></div></div>
+    <div class="truth"><div>Cabinet<b id="tCab">--</b></div><div>Evap<b id="tEvap">--</b></div><div>Frost load<b id="tFrost">--</b></div></div>
   </div>
   <div class="card">
     <div class="cardh">Room</div>
@@ -189,7 +213,7 @@ nav.tabs button[hidden]{display:none}
   <div class="card">
     <div class="cardh">Break something</div>
     <div class="simgrid" id="faultGrid"></div>
-    <div class="row" style="margin-top:12px"><button data-c="sim_clear">Clear all faults</button><button class="warn" data-c="sim_reset">Restart simulation</button></div>
+    <div class="row" style="margin-top:12px"><button data-c="sim_clear">Clear all faults</button><button data-c="sim_crash">Simulate a crash</button><button class="warn" data-c="sim_reset">Restart simulation</button></div>
   </div>
 </section>
 </main>
@@ -216,15 +240,16 @@ nav.tabs button[hidden]{display:none}
   const SRC_NAMES = ['cab', 'backup', 'baseline'];
   const ALERT_CODES = ['SENSOR_CAB', 'SENSOR_EVAP', 'SENSOR_BACKUP', 'SENSOR_MISMATCH', 'FALLBACK',
     'WARM', 'NOT_COOLING', 'LONG_RUN', 'DEFROST_TIMEOUT', 'HEATER_NO_CURRENT', 'HEATER_STUCK',
-    'COMP_NO_CURRENT', 'COMP_STUCK', 'COMP_STALL', 'CURRENT_SENSOR'];
-  const ALERT_TEXT = ['Cabinet sensor fault', 'Evaporator sensor fault', 'Backup sensor not reading',
+    'COMP_NO_CURRENT', 'COMP_STUCK', 'COMP_STALL', 'CURRENT_SENSOR', 'DOOR_OPEN', 'SENSOR_DOOR', 'SUPPLY_LOW'];
+  const ALERT_TEXT = ['Cabinet sensor fault', 'Evap sensor fault', 'Backup sensor not reading',
     'Cabinet and backup sensors disagree', 'Running on baseline pattern (no temp sensor)',
     'Freezer too warm', 'Compressor running but not cooling', 'Compressor running nonstop',
     'Defrost keeps hitting time limit', 'Heater on but drawing no current',
     'Heater on when it should be off', 'Compressor on but drawing no current',
-    'Compressor on when it should be off', 'Compressor stalling on start', 'Current sensor not reading'];
+    'Compressor on when it should be off', 'Compressor stalling on start', 'Current sensor not reading',
+    'Door left open', 'Door sensor fault', '5 V supply low'];
   const CRITICAL = new Set(['WARM', 'NOT_COOLING', 'FALLBACK', 'HEATER_STUCK', 'COMP_STALL',
-    'COMP_NO_CURRENT', 'COMP_STUCK']);
+    'COMP_NO_CURRENT', 'COMP_STUCK', 'DOOR_OPEN']);
   const AL = {}; ALERT_CODES.forEach((c, i) => { AL[c] = i; });
   const AL_COUNT = ALERT_CODES.length;
 
@@ -234,14 +259,22 @@ nav.tabs button[hidden]{display:none}
       defrost_interval_h: 8.0, defrost_max_gap_h: 48.0, defrost_end_f: 50.0, defrost_max_min: 55,
       defrost_cont_min: 5, pulse_on_s: 120, pulse_off_s: 180, drip_min: 5,
       warm_alarm_f: 15.0, warm_alarm_min: 45, long_run_h: 6.0,
-      backup_sensor: false, current_sensor: true,
+      cab_sensor: true, evap_sensor: true, backup_sensor: false, current_sensor: true,
+      door_sensor: false, v5_sensor: false, door_alarm_min: 5, v5_low_v: 4.6,
+      bltest_max_h: 24, bltest_hi_f: 8, bltest_lo_f: 10,
       comp_min_a: 0.4, comp_max_a: 2.2, heater_min_a: 1.8, off_max_a: 0.8, stall_a: 4.5, stall_s: 4,
       fallback_bias: 1.15,
     };
   }
   function newBaseline() { return { on_s: 0, off_s: 0, heat_s: 0, cycles: 0, defrosts: 0 }; }
   const blReady = (b) => b.cycles >= 20;
-  function newPersist() { return { run_since_defrost_s: 0, wall_since_defrost_s: 0, bl: newBaseline() }; }
+  const TE = { NONE: 0, USER: 1, LIMIT: 2, WARM: 3, COLD: 4, FAULT: 5, SENSOR: 6 };
+  function newTest() {
+    return { active: false, end_reason: 0, end_alert: 0, elapsed_s: 0, limit_s: 0, t_sum: 0, t_time: 0,
+      t_min: 1e9, t_max: -1e9, out_band_s: 0, comp_on_s: 0, defrosts: 0, def_peak_sum: 0, def_peak_min: 1e9,
+      cur_peak: -1e9, base_duty: 0 };
+  }
+  function newPersist() { return { run_since_defrost_s: 0, wall_since_defrost_s: 0, bl: newBaseline(), test: newTest() }; }
   const clone = (o) => JSON.parse(JSON.stringify(o));
   const fin = (v) => typeof v === 'number' && isFinite(v);
   const clampd = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
@@ -259,7 +292,9 @@ nav.tabs button[hidden]{display:none}
       this.cab_ok = false; this.evap_ok = false; this.bak_ok = false;
       this.cab_bad_s = 0; this.cab_good_s = 0; this.evap_bad_s = 0; this.evap_good_s = 0;
       this.bak_bad_s = 0; this.bak_good_s = 0; this.mismatch_s = 0;
-      this.src = SRC.CAB; this.demand = false;
+      this.src = SRC.CAB; this.demand = false; this.mon_t = NaN;
+      this.door_ = -1; this.door_opens = 0; this.door_open_s = 0; this.door_bad_s = 0; this.idle_door_s = 0;
+      this.v5_low_s = 0; this.v5_ok_s = 0; this.bt_warm_s = 0; this.bt_cold_s = 0;
       this.force_defrost = false; this.end_defrost = false; this.heat_on_s = 0; this.timeouts = 0;
       this.heat_on_since = 0; this.heat_off_since = 0; this.heat_ = false;
       this.comp_low_s = 0; this.heat_low_s = 0; this.heat_stuck_s = 0; this.comp_stuck_s = 0;
@@ -273,6 +308,7 @@ nav.tabs button[hidden]{display:none}
     begin(now_ms, restore) {
       const s = this.s; this._reset(); this.s = s;
       this.p = restore ? clone(restore) : newPersist();
+      if (!this.p.test) this.p.test = newTest();
       this.now = this.last = this.state_since = now_ms;
       this.comp_off_since = this.heat_off_since = now_ms;
       this.comp_on_since = this.heat_on_since = now_ms;
@@ -284,6 +320,7 @@ nav.tabs button[hidden]{display:none}
       this.state_ = st; this.state_since = this.now;
       if (st === ST.DEFROST) this.heat_on_s = 0;
       if (st === ST.COOL) { this.run_mark = false; this.nc_checked = false; this.run_start_t = NaN; }
+      if (st === ST.IDLE) this.idle_door_s = 0;
     }
     stateSeconds() { return idiv(this.now - this.state_since, 1000); }
     alertMask() { let m = 0; for (let i = 0; i < AL_COUNT; i++) if (this.alerts[i]) m |= (1 << i); return m >>> 0; }
@@ -321,19 +358,23 @@ nav.tabs button[hidden]{display:none}
 
     updateSensors(inp, dt) {
       const s = this.s, A = this.alerts;
-      const c = fin(inp.cab_f) && inp.cab_f >= -40 && inp.cab_f <= 90;
-      if (c) { this.cab_ = inp.cab_f; this.cab_good_s += dt; this.cab_bad_s = 0; } else { this.cab_bad_s += dt; this.cab_good_s = 0; }
-      if (this.cab_ok && this.cab_bad_s >= 10) this.cab_ok = false;
-      if (!this.cab_ok && this.cab_good_s >= 30) this.cab_ok = true;
-      if (this.cab_bad_s >= 10) A[AL.SENSOR_CAB] = true;
-      if (this.cab_ok) A[AL.SENSOR_CAB] = false;
+      if (s.cab_sensor) {
+        const c = fin(inp.cab_f) && inp.cab_f >= -40 && inp.cab_f <= 90;
+        if (c) { this.cab_ = inp.cab_f; this.cab_good_s += dt; this.cab_bad_s = 0; } else { this.cab_bad_s += dt; this.cab_good_s = 0; }
+        if (this.cab_ok && this.cab_bad_s >= 10) this.cab_ok = false;
+        if (!this.cab_ok && this.cab_good_s >= 30) this.cab_ok = true;
+        if (this.cab_bad_s >= 10) A[AL.SENSOR_CAB] = true;
+        if (this.cab_ok) A[AL.SENSOR_CAB] = false;
+      } else { this.cab_ok = false; this.cab_bad_s = this.cab_good_s = 0; A[AL.SENSOR_CAB] = false; }
 
-      const e = fin(inp.evap_f) && inp.evap_f >= -50 && inp.evap_f <= 110;
-      if (e) { this.evap_ = inp.evap_f; this.evap_good_s += dt; this.evap_bad_s = 0; } else { this.evap_bad_s += dt; this.evap_good_s = 0; }
-      if (this.evap_ok && this.evap_bad_s >= 10) this.evap_ok = false;
-      if (!this.evap_ok && this.evap_good_s >= 30) this.evap_ok = true;
-      if (this.evap_bad_s >= 10) A[AL.SENSOR_EVAP] = true;
-      if (this.evap_ok) A[AL.SENSOR_EVAP] = false;
+      if (s.evap_sensor) {
+        const e = fin(inp.evap_f) && inp.evap_f >= -50 && inp.evap_f <= 110;
+        if (e) { this.evap_ = inp.evap_f; this.evap_good_s += dt; this.evap_bad_s = 0; } else { this.evap_bad_s += dt; this.evap_good_s = 0; }
+        if (this.evap_ok && this.evap_bad_s >= 10) this.evap_ok = false;
+        if (!this.evap_ok && this.evap_good_s >= 30) this.evap_ok = true;
+        if (this.evap_bad_s >= 10) A[AL.SENSOR_EVAP] = true;
+        if (this.evap_ok) A[AL.SENSOR_EVAP] = false;
+      } else { this.evap_ok = false; this.evap_bad_s = this.evap_good_s = 0; A[AL.SENSOR_EVAP] = false; }
 
       if (s.backup_sensor) {
         const b = fin(inp.backup_f) && inp.backup_f >= -40 && inp.backup_f <= 90;
@@ -399,19 +440,19 @@ nav.tabs button[hidden]{display:none}
 
     updateTempAlarms(dt) {
       const s = this.s, A = this.alerts;
-      const have_t = this.src !== SRC.BASELINE && fin(this.ctrl_t);
+      const have_t = fin(this.mon_t);
       const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
       if (have_t) {
-        if (this.ctrl_t > s.warm_alarm_f && this.state_ !== ST.DEFROST && this.state_ !== ST.DRIP) this.warm_s += dt;
-        else if (this.ctrl_t < s.warm_alarm_f - 3) { this.warm_s = 0; A[AL.WARM] = false; }
+        if (this.mon_t > s.warm_alarm_f && this.state_ !== ST.DEFROST && this.state_ !== ST.DRIP) this.warm_s += dt;
+        else if (this.mon_t < s.warm_alarm_f - 3) { this.warm_s = 0; A[AL.WARM] = false; }
         if (this.warm_s >= s.warm_alarm_min * 60.0) A[AL.WARM] = true;
       }
       if (this.state_ === ST.COOL && have_t) {
         const on = (this.now - this.comp_on_since) / 1000.0;
-        if (!this.run_mark && on >= 600) { this.run_mark = true; this.run_start_t = this.ctrl_t; }
+        if (!this.run_mark && on >= 600) { this.run_mark = true; this.run_start_t = this.mon_t; }
         if (this.run_mark && !this.nc_checked && on >= 1800) {
           this.nc_checked = true;
-          if (this.ctrl_t > this.run_start_t - 0.5 && this.ctrl_t > hi) A[AL.NOT_COOLING] = true;
+          if (this.mon_t > this.run_start_t - 0.5 && this.mon_t > hi) A[AL.NOT_COOLING] = true;
         }
         A[AL.LONG_RUN] = A[AL.LONG_RUN] || on >= s.long_run_h * 3600.0;
       }
@@ -420,12 +461,85 @@ nav.tabs button[hidden]{display:none}
       this.evap_hot_s = clampd(this.evap_hot_s + (eh ? dt : -dt), 0, 1200);
       if (this.evap_hot_s >= 600) this.heat_stuck_t = true;
       if (this.evap_hot_s <= 0) this.heat_stuck_t = false;
-      const ci = have_t && this.state_ === ST.IDLE && this.stateSeconds() >= 1800 && this.ctrl_t < lo - 8;
+      const ci = have_t && this.state_ === ST.IDLE && this.stateSeconds() >= 1800 && this.mon_t < lo - 8;
       this.cold_idle_s = clampd(this.cold_idle_s + (ci ? dt : -dt), 0, 1200);
       if (this.cold_idle_s >= 600) this.comp_stuck_t = true;
       if (this.cold_idle_s <= 0) this.comp_stuck_t = false;
       A[AL.HEATER_STUCK] = this.heat_stuck_i || this.heat_stuck_t;
       A[AL.COMP_STUCK] = this.comp_stuck_i || this.comp_stuck_t;
+    }
+
+    updateDoorSupply(inp, dt) {
+      const s = this.s, A = this.alerts;
+      const door = inp.door == null ? -1 : inp.door;
+      if (s.door_sensor) {
+        const prev = this.door_;
+        this.door_ = door;
+        if (this.door_ === 1 && prev === 0) this.door_opens++;
+        this.door_bad_s = (this.door_ === -2) ? this.door_bad_s + dt : 0;
+        if (this.door_bad_s >= 10) A[AL.SENSOR_DOOR] = true;
+        if (this.door_ !== -2) A[AL.SENSOR_DOOR] = false;
+        const open = this.door_ === 1;
+        this.door_open_s = open ? this.door_open_s + dt : 0;
+        if (open && this.state_ === ST.IDLE) this.idle_door_s += dt;
+        if (this.door_open_s >= s.door_alarm_min * 60.0) A[AL.DOOR_OPEN] = true;
+        if (!open) A[AL.DOOR_OPEN] = false;
+      } else {
+        this.door_ = -1; this.door_open_s = this.door_bad_s = this.idle_door_s = 0;
+        A[AL.DOOR_OPEN] = A[AL.SENSOR_DOOR] = false;
+      }
+      if (s.v5_sensor && fin(inp.v5)) {
+        if (inp.v5 < s.v5_low_v) { this.v5_low_s += dt; this.v5_ok_s = 0; }
+        else if (inp.v5 > s.v5_low_v + 0.15) { this.v5_ok_s += dt; this.v5_low_s = 0; }
+        if (this.v5_low_s >= 10) A[AL.SUPPLY_LOW] = true;
+        if (this.v5_ok_s >= 30) A[AL.SUPPLY_LOW] = false;
+      } else { this.v5_low_s = this.v5_ok_s = 0; A[AL.SUPPLY_LOW] = false; }
+    }
+    updateTest(dt) {
+      const s = this.s, t = this.p.test, A = this.alerts;
+      if (!t.active) return;
+      const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
+      t.elapsed_s += dt;
+      if (this.cab_ok) {
+        t.t_sum += this.cab_ * dt; t.t_time += dt;
+        if (this.cab_ < t.t_min) t.t_min = this.cab_;
+        if (this.cab_ > t.t_max) t.t_max = this.cab_;
+        if (this.cab_ > hi + 1 || this.cab_ < lo - 1) t.out_band_s += dt;
+      }
+      if (this.out_.comp) t.comp_on_s += dt;
+      if (this.state_ === ST.DEFROST && this.evap_ok && this.evap_ > t.cur_peak) t.cur_peak = this.evap_;
+      if (A[AL.SENSOR_CAB]) { this.endTest(TE.SENSOR); return; }
+      const defr = this.state_ === ST.DEFROST || this.state_ === ST.DRIP;
+      this.bt_warm_s = (this.cab_ok && !defr && this.cab_ > s.setpoint_f + s.bltest_hi_f) ? this.bt_warm_s + dt : 0;
+      this.bt_cold_s = (this.cab_ok && this.cab_ < s.setpoint_f - s.bltest_lo_f) ? this.bt_cold_s + dt : 0;
+      if (this.bt_warm_s >= 600) { this.endTest(TE.WARM); return; }
+      if (this.bt_cold_s >= 600) { this.endTest(TE.COLD); return; }
+      for (const a of [AL.WARM, AL.COMP_STUCK, AL.HEATER_STUCK, AL.COMP_STALL, AL.HEATER_NO_CURRENT, AL.COMP_NO_CURRENT, AL.NOT_COOLING]) {
+        if (A[a]) { this.endTest(TE.FAULT, a); return; }
+      }
+      if (t.limit_s > 0 && t.elapsed_s >= t.limit_s) this.endTest(TE.LIMIT);
+    }
+    endTest(reason, alert = 0) {
+      const t = this.p.test; t.active = false; t.end_reason = reason; t.end_alert = alert;
+      this.bt_warm_s = this.bt_cold_s = 0;
+    }
+    cmdBaselineTest(on) {
+      const p = this.p;
+      if (!on) {
+        if (!p.test.active) { this.refusal = 'no test running'; return false; }
+        this.endTest(TE.USER); return true;
+      }
+      if (p.test.active) { this.refusal = 'test already running'; return false; }
+      if (!blReady(p.bl)) { this.refusal = 'baseline still learning'; return false; }
+      if (!this.cab_ok) { this.refusal = 'needs the cabinet sensor to watch the test'; return false; }
+      if (this.state_ === ST.STARTUP || this.state_ === ST.TEST) { this.refusal = 'busy, try again in a minute'; return false; }
+      const t = newTest();
+      t.active = true;
+      t.limit_s = this.s.bltest_max_h > 0 ? this.s.bltest_max_h * 3600.0 : 0;
+      const cyc = p.bl.on_s + p.bl.off_s;
+      t.base_duty = cyc > 0 ? p.bl.on_s / cyc : 0;
+      p.test = t; this.bt_warm_s = this.bt_cold_s = 0;
+      return true;
     }
 
     step(inp) {
@@ -436,16 +550,22 @@ nav.tabs button[hidden]{display:none}
       this.last = this.now;
       p.wall_since_defrost_s += dt;
       this.updateSensors(inp, dt);
-      if (this.cab_ok) { this.src = SRC.CAB; this.ctrl_t = this.cab_; }
+      this.mon_t = this.cab_ok ? this.cab_ : (s.backup_sensor && this.bak_ok ? this.bak_ : NaN);
+      const testing = p.test.active;
+      if (testing) { this.src = SRC.BASELINE; this.ctrl_t = NaN; }
+      else if (this.cab_ok) { this.src = SRC.CAB; this.ctrl_t = this.cab_; }
       else if (s.backup_sensor && this.bak_ok) { this.src = SRC.BACKUP; this.ctrl_t = this.bak_; }
       else { this.src = SRC.BASELINE; this.ctrl_t = NaN; }
-      A[AL.FALLBACK] = (this.src === SRC.BASELINE) && this.state_ !== ST.STARTUP;
+      A[AL.FALLBACK] = (this.src === SRC.BASELINE) && this.state_ !== ST.STARTUP && !testing;
+      const use_evap = this.evap_ok && !testing;
       const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
       if (this.src !== SRC.BASELINE) {
         if (this.ctrl_t >= hi) this.demand = true; else if (this.ctrl_t <= lo) this.demand = false;
       }
       this.updateCurrent(inp, dt);
+      this.updateDoorSupply(inp, dt);
       this.updateTempAlarms(dt);
+      this.updateTest(dt);
 
       const ss = this.stateSeconds();
       const fb_on = (blReady(p.bl) ? p.bl.on_s : 1200.0) * s.fallback_bias;
@@ -460,7 +580,7 @@ nav.tabs button[hidden]{display:none}
         case ST.IDLE: {
           if (this.force_defrost || this.defrostDue()) { this.count_next_off = false; this.enter(ST.DEFROST); break; }
           const off = (this.now - this.comp_off_since) / 1000.0;
-          const want = (this.src !== SRC.BASELINE) ? this.demand : (off >= fb_off);
+          const want = (this.src !== SRC.BASELINE) ? this.demand : (off >= fb_off || this.idle_door_s >= 60);
           if (want && off >= s.min_off_s) this.enter(ST.COOL);
           break;
         }
@@ -481,12 +601,17 @@ nav.tabs button[hidden]{display:none}
           if (this.out_.heater) this.heat_on_s += dt;
           let done = false, timeout = false;
           if (this.end_defrost) done = true;
-          else if (this.evap_ok && this.evap_ >= s.defrost_end_f) done = true;
-          else if (!this.evap_ok && this.heat_on_s >= this.defrostHeatLimitS()) done = true;
+          else if (use_evap && this.evap_ >= s.defrost_end_f) done = true;
+          else if (!use_evap && this.heat_on_s >= this.defrostHeatLimitS()) done = true;
           if (!done && ss >= s.defrost_max_min * 60) { done = true; timeout = true; }
           if (done) {
-            if (!timeout && !this.end_defrost && this.evap_ok) { this.recordHeatTime(this.heat_on_s); this.timeouts = 0; A[AL.DEFROST_TIMEOUT] = false; }
-            if (timeout && this.evap_ok && ++this.timeouts >= 2) A[AL.DEFROST_TIMEOUT] = true;
+            if (p.test.active) {
+              const t = p.test; t.defrosts++;
+              if (t.cur_peak > -1e8) { t.def_peak_sum += t.cur_peak; if (t.cur_peak < t.def_peak_min) t.def_peak_min = t.cur_peak; }
+              t.cur_peak = -1e9;
+            }
+            if (!timeout && !this.end_defrost && use_evap) { this.recordHeatTime(this.heat_on_s); this.timeouts = 0; A[AL.DEFROST_TIMEOUT] = false; }
+            if (timeout && use_evap && ++this.timeouts >= 2) A[AL.DEFROST_TIMEOUT] = true;
             p.run_since_defrost_s = 0; p.wall_since_defrost_s = 0;
             this.force_defrost = this.end_defrost = false;
             this.enter(ST.DRIP);
@@ -543,7 +668,8 @@ nav.tabs button[hidden]{display:none}
   const CF = { OK: 0, DEAD: 1, STALL: 2 };
   function defaultFaults() {
     return { cab: SF.OK, cab_drift_f: 10.0, evap: SF.OK, backup: SF.OK, backup_present: false,
-      current_dead: false, heater_open: false, comp: CF.OK, comp_relay_stuck: false, heat_relay_stuck: false };
+      current_dead: false, heater_open: false, comp: CF.OK, comp_relay_stuck: false, heat_relay_stuck: false,
+      door_sensor: SF.OK, door_stuck_open: false, v5_sag: false };
   }
   class FreezerModel {
     constructor() { this.p = { ambient_f: 70.0, doors_per_day: 6.0, humidity: 1.0 }; this.f = defaultFaults(); this.reset(); }
@@ -556,8 +682,9 @@ nav.tabs button[hidden]{display:none}
       this.comp_run = false; this.heat_on = false; this.comp_run_s = 0; this.door_s = 0;
       this.next_door_s = this.p.doors_per_day > 0 ? 86400.0 / this.p.doors_per_day : 1e12;
       this.stuck_set = false; this.stuck_cab = 0;
-      this.r_cab = cab; this.r_evap = evap; this.r_bak = NaN; this.r_amps = 0;
+      this.r_cab = cab; this.r_evap = evap; this.r_bak = NaN; this.r_amps = 0; this.r_v5 = 5.05; this.r_door = 0;
     }
+    doorIsOpen() { return this.door_s > 0 || this.f.door_stuck_open; }
     doorOpen() { this.cab_t += 1.5; this.frost += 0.02 * this.p.humidity; this.door_s = 30; }
     step(dt_total, relay_comp, relay_heat) {
       const f = this.f, p = this.p;
@@ -575,6 +702,7 @@ nav.tabs button[hidden]{display:none}
           if (this.next_door_s <= 0) { this.doorOpen(); this.next_door_s = 86400.0 / p.doors_per_day; }
         }
         if (this.door_s > 0) this.door_s -= dt;
+        const door_open = this.door_s > 0 || f.door_stuck_open;
         const eff = 1.0 / (1.0 + this.frost * 0.8);
         let de = 0;
         if (this.comp_run) de += 0.01 * (-25.0 - this.evap_t);
@@ -591,6 +719,7 @@ nav.tabs button[hidden]{display:none}
         let dc = (p.ambient_f - this.cab_t) / 36000.0;
         if (fan) dc -= 0.0003 * eff * (this.cab_t - this.evap_t); else dc -= 0.00002 * (this.cab_t - this.evap_t);
         if (this.heat_on) dc += 0.0004;
+        if (door_open) { dc += 0.002; this.frost += dt / 3600.0 * 0.3 * p.humidity; }
         this.cab_t += dc * dt;
         this.evap_t = new_e;
       }
@@ -614,15 +743,18 @@ nav.tabs button[hidden]{display:none}
         else if (f.comp === CF.OK) a += (this.comp_run_s <= 1.0) ? 5.5 : 1.0;
       }
       if (this.heat_on) a += 3.3;
-      if (this.door_s > 0) a += 0.3;
+      const door_open = this.door_s > 0 || f.door_stuck_open;
+      if (door_open) a += 0.3;
       a += this.noise(0.02);
       if (a < 0) a = 0;
       this.r_amps = f.current_dead ? NaN : a;
+      this.r_door = f.door_sensor !== SF.OK ? -2 : (door_open ? 1 : 0);
+      this.r_v5 = (f.v5_sag ? 4.30 : 5.05) - 0.01 * a + this.noise(0.01);
     }
   }
 
-  const FC = { ST, STATE_NAMES, SRC, SRC_NAMES, ALERT_CODES, ALERT_TEXT, CRITICAL, AL, SF, CF,
-    defaultSettings, defaultFaults, newPersist, blReady, Controller, FreezerModel };
+  const FC = { ST, STATE_NAMES, SRC, SRC_NAMES, ALERT_CODES, ALERT_TEXT, CRITICAL, AL, SF, CF, TE,
+    defaultSettings, defaultFaults, newPersist, newTest, blReady, Controller, FreezerModel };
   if (typeof module !== 'undefined' && module.exports) module.exports = FC; else root.FC = FC;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -630,14 +762,101 @@ nav.tabs button[hidden]{display:none}
 <script>
 // Demo backend: runs the freezer model + control core in the browser and
 // answers the same API calls the ESP32 answers, so the real web app can be
-// played with before any hardware exists.
+// played with before any hardware exists. History tiers, the black box and
+// the baseline test mirror the firmware.
 (function () {
   'use strict';
   const FC = window.FC;
-  const MAX_HIST = 7 * 24 * 60;
+  const TE_NAMES = ['', 'user', 'limit', 'warm', 'cold', 'fault', 'sensor'];
+  // Tier layout matches the firmware (history.cpp).
+  const TIERS = [
+    { name: 'min', period: 60, len: 2 * 24 * 60, minmax: false },
+    { name: '10m', period: 600, len: 8 * 24 * 6, minmax: true },
+    { name: 'hour', period: 3600, len: 92 * 24, minmax: true },
+    { name: 'day', period: 86400, len: 730, minmax: true },
+  ];
+  const SEC_LEN = 3600;
+
+  function newAcc() {
+    return { n: 0, cab: 0, cabn: 0, cmin: Infinity, cmax: -Infinity, evap: 0, evapn: 0, emax: -Infinity,
+      amps: -1, comp: 0, doors: 0, flags: 0, st: 0 };
+  }
+
+  class History {
+    constructor() { this.sec = []; this.tiers = TIERS.map((t) => ({ ...t, pts: [], acc: newAcc(), t: 0 })); }
+    add(x) {  // one sample per simulated second
+      this.sec.push(x);
+      if (this.sec.length > SEC_LEN) this.sec.shift();
+      for (const T of this.tiers) {
+        const a = T.acc;
+        a.n++;
+        if (x.cab != null) { a.cab += x.cab; a.cabn++; a.cmin = Math.min(a.cmin, x.cab); a.cmax = Math.max(a.cmax, x.cab); }
+        if (x.evap != null) { a.evap += x.evap; a.evapn++; a.emax = Math.max(a.emax, x.evap); }
+        if (x.amps != null) a.amps = Math.max(a.amps, x.amps);
+        if (x.comp) a.comp++;
+        a.doors += x.doorEdge || 0;
+        a.flags |= (x.st === FC.ST.DEFROST ? 1 : 0) | (x.outage ? 2 : 0) | (x.test ? 4 : 0) | (x.door === 1 ? 8 : 0);
+        a.st = x.outage ? 9 : x.st;
+        if (++T.t >= T.period) {
+          T.t = 0;
+          const r2 = (v) => Math.round(v * 100) / 100;
+          T.pts.push({
+            cab: a.cabn ? r2(a.cab / a.cabn) : null, cab_min: a.cabn ? r2(a.cmin) : null, cab_max: a.cabn ? r2(a.cmax) : null,
+            evap: a.evapn ? r2(a.evap / a.evapn) : null, evap_max: a.evapn ? r2(a.emax) : null,
+            amps: a.amps >= 0 ? r2(a.amps) : null, duty: Math.round(100 * a.comp / a.n), doors: a.doors, flags: a.flags, st: a.st,
+          });
+          if (T.pts.length > T.len) T.pts.shift();
+          T.acc = newAcc();
+        }
+      }
+    }
+    // Same answer shape as the firmware's /api/history: pick a tier, merge to <= 600 points.
+    query(h) {
+      if (h <= 1) {
+        const src = this.sec;
+        const step = Math.max(1, Math.ceil(src.length / 600));
+        const out = { tier: 'sec', step, cab: [], cab_min: null, cab_max: null, evap: [], evap_max: null, amps: [], duty: [], doors: [], flags: [], st: [] };
+        for (let i = 0; i < src.length; i += step) {
+          const x = src[i];
+          out.cab.push(x.cab); out.evap.push(x.evap); out.amps.push(x.amps); out.duty.push(x.comp ? 100 : 0);
+          out.doors.push(x.doorEdge || 0); out.flags.push((x.test ? 4 : 0) | (x.door === 1 ? 8 : 0) | (x.outage ? 2 : 0)); out.st.push(x.outage ? 9 : x.st);
+        }
+        return out;
+      }
+      const T = h <= 48 ? this.tiers[0] : h <= 192 ? this.tiers[1] : h <= 2208 ? this.tiers[2] : this.tiers[3];
+      const want = Math.min(T.pts.length, Math.ceil(h * 3600 / T.period));
+      const src = T.pts.slice(T.pts.length - want);
+      const step = Math.max(1, Math.ceil(src.length / 600));
+      const out = { tier: T.name, step: step * T.period, cab: [], cab_min: T.minmax ? [] : null, cab_max: T.minmax ? [] : null,
+        evap: [], evap_max: T.minmax ? [] : null, amps: [], duty: [], doors: [], flags: [], st: [] };
+      for (let i = 0; i < src.length; i += step) {
+        const seg = src.slice(i, i + step);
+        const vals = (k) => seg.map((x) => x[k]).filter((v) => v != null);
+        const avg = (k) => { const v = vals(k); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length * 100) / 100 : null; };
+        const mx = (k) => { const v = vals(k); return v.length ? Math.max(...v) : null; };
+        const mn = (k) => { const v = vals(k); return v.length ? Math.min(...v) : null; };
+        out.cab.push(avg('cab')); out.evap.push(avg('evap')); out.amps.push(mx('amps')); out.duty.push(avg('duty'));
+        if (T.minmax) { out.cab_min.push(mn('cab_min')); out.cab_max.push(mx('cab_max')); out.evap_max.push(mx('evap_max')); }
+        out.doors.push(seg.reduce((a, x) => a + x.doors, 0)); out.flags.push(seg.reduce((a, x) => a | x.flags, 0));
+        out.st.push(seg[seg.length - 1].st);
+      }
+      return out;
+    }
+    doors24h() { const T = this.tiers[0]; return T.pts.slice(-1440).reduce((a, x) => a + x.doors, 0) + T.acc.doors; }
+  }
+
+  function testSummary(t) {
+    const why = { 1: 'stopped by you', 2: 'time limit reached', 3: 'too warm, back to normal control', 4: 'too cold, back to normal control', 5: 'a fault came up', 6: 'cabinet sensor lost' }[t.end_reason] || '';
+    const avg = t.t_time ? (t.t_sum / t.t_time).toFixed(1) : '--';
+    return `${why}. ${(t.elapsed_s / 3600).toFixed(1)} h, avg ${avg}°F, ${t.defrosts} defrosts.`;
+  }
 
   class SimRunner {
-    constructor() { this.settings = FC.defaultSettings(); this.reset(); }
+    constructor() {
+      this.settings = FC.defaultSettings();
+      Object.assign(this.settings, { door_sensor: true, v5_sensor: true });
+      this.reset();
+    }
 
     reset() {
       this.m = new FC.FreezerModel();
@@ -645,26 +864,34 @@ nav.tabs button[hidden]{display:none}
       this.c = new FC.Controller();
       Object.assign(this.c.s, this.settings);
       this.c.begin(0, null);
-      this.t = 0; this.speed = 60; this.comp = false; this.heat = false;
-      this.hist = []; this.events = []; this.prevMask = 0; this.prevState = FC.ST.STARTUP;
+      this.t = 0; this.bootT = 0; this.speed = 60; this.comp = false; this.heat = false;
+      this.hist = new History(); this.events = []; this.prevMask = 0; this.prevState = FC.ST.STARTUP;
+      this.prevTest = false; this.prevDoorOpens = 0; this.bb = null; this.resetReason = 'poweron';
       this.outageUntil = -1; this.saved = JSON.parse(JSON.stringify(this.c.p));
-      this.epoch0 = Date.now() - 30 * 3600 * 1000;
-      this.minuteAcc = null;
+      this.epoch0 = Date.now() - 3 * 86400 * 1000;
       this.log('info', 'Simulated freezer powered on');
-      // Pre-run 30 simulated hours so there's history and a learned baseline.
-      for (let i = 0; i < 30 * 3600; i++) this.stepOnce();
-      this.log('info', 'Demo ready: 30 h of simulated history');
+      for (let i = 0; i < 3 * 86400; i++) this.stepOnce();  // 3 days of history, baseline learned
+      this.log('info', 'Demo ready: 3 days of simulated history');
     }
 
     now() { return this.epoch0 + this.t; }
     log(k, m) { this.events.unshift({ t: this.now(), k, m }); if (this.events.length > 150) this.events.pop(); }
 
     tick(realMs) {
-      let steps = Math.round(this.speed * realMs / 1000);
+      this._frac = (this._frac || 0) + this.speed * realMs / 1000;
+      let steps = Math.floor(this._frac);
+      this._frac -= steps;
       steps = Math.min(steps, 20000);
-      this._frac = (this._frac || 0) + (this.speed * realMs / 1000 - Math.round(this.speed * realMs / 1000));
-      if (this._frac >= 1) { steps++; this._frac -= 1; }
       for (let i = 0; i < steps; i++) this.stepOnce();
+    }
+
+    reboot(reason) {
+      this.c = new FC.Controller();
+      Object.assign(this.c.s, this.settings);
+      this.c.begin(this.t, this.saved);
+      this.prevState = FC.ST.STARTUP; this.prevMask = 0; this.prevDoorOpens = 0;
+      this.prevTest = this.c.p.test.active;
+      this.resetReason = reason; this.bootT = this.t;
     }
 
     stepOnce() {
@@ -673,31 +900,29 @@ nav.tabs button[hidden]{display:none}
       if (this.outageUntil > 0 && this.t < this.outageUntil) {
         this.comp = this.heat = false;
         m.step(1.0, false, false);
-        this.sample(true);
+        this.hist.add({ cab: null, evap: null, amps: null, st: 0, comp: 0, outage: true });
         return;
       }
       if (this.outageUntil > 0) {
         const mins = Math.round((this.t - this.outageStart) / 60000);
         this.outageUntil = -1;
-        this.c = new FC.Controller();
-        Object.assign(this.c.s, this.settings);
-        this.c.begin(this.t, this.saved);
-        this.prevState = FC.ST.STARTUP; this.prevMask = 0;
-        this.log('info', `Power restored after ${mins} min (controller rebooted, settings and baseline kept)`);
+        this.reboot(this.pendingReason || 'poweron');
+        if (this.pendingReason) this.log('info', `Restarted after a crash (${this.pendingReason}). Black box saved.`);
+        else this.log('info', `Power restored after ${mins} min (controller rebooted, settings and baseline kept)`);
+        this.pendingReason = null;
       }
       m.step(1.0, this.comp, this.heat);
-      const o = this.c.step({ now_ms: this.t, cab_f: m.r_cab, evap_f: m.r_evap, backup_f: m.r_bak, amps: m.r_amps });
+      const o = this.c.step({ now_ms: this.t, cab_f: m.r_cab, evap_f: m.r_evap, backup_f: m.r_bak, amps: m.r_amps, door: m.r_door, v5: m.r_v5 });
       this.comp = o.comp; this.heat = o.heater;
-      const st = this.c.state_;
+      const c = this.c, st = c.state_;
       if (st !== this.prevState) {
-        if (st === FC.ST.DEFROST) this.log('state', 'Defrost started');
+        if (st === FC.ST.DEFROST) { this.log('state', 'Defrost started'); this._defStart = this.t; }
         else if (this.prevState === FC.ST.DEFROST) this.log('state', `Defrost ended after ${Math.round((this.t - this._defStart) / 60000)} min`);
         else if (st === FC.ST.TEST) this.log('state', 'Relay test');
         else if (st === FC.ST.IDLE && this.prevState === FC.ST.STARTUP) this.log('state', 'Startup delay over, control running');
-        if (st === FC.ST.DEFROST) this._defStart = this.t;
         this.prevState = st;
       }
-      const mask = this.c.alertMask();
+      const mask = c.alertMask();
       if (mask !== this.prevMask) {
         for (let i = 0; i < FC.ALERT_CODES.length; i++) {
           const on = (mask >>> i) & 1, was = (this.prevMask >>> i) & 1;
@@ -706,36 +931,52 @@ nav.tabs button[hidden]{display:none}
         }
         this.prevMask = mask;
       }
-      if (this.t % 600000 === 0) this.saved = JSON.parse(JSON.stringify(this.c.p));
-      this.sample(false);
+      if (this.prevTest && !c.p.test.active) this.log('info', 'Baseline test ended: ' + testSummary(c.p.test));
+      this.prevTest = c.p.test.active;
+      const edge = c.door_opens - this.prevDoorOpens;
+      this.prevDoorOpens = c.door_opens;
+      if (this.t % 600000 === 0) this.saved = JSON.parse(JSON.stringify(c.p));
+      const r2 = (v) => (isFinite(v) ? Math.round(v * 100) / 100 : null);
+      this.hist.add({
+        cab: c.s.cab_sensor ? r2(m.r_cab) : null, evap: c.s.evap_sensor ? r2(m.r_evap) : null,
+        amps: c.s.current_sensor ? r2(m.r_amps) : null, st, comp: o.comp ? 1 : 0, heat: o.heater ? 1 : 0,
+        door: c.s.door_sensor ? m.r_door : -1, doorEdge: edge, test: c.p.test.active, v5: m.r_v5,
+      });
     }
 
-    sample(outage) {
-      const m = this.m;
-      let a = this.minuteAcc;
-      if (!a) a = this.minuteAcc = { n: 0, cab: 0, cabn: 0, evap: 0, evapn: 0, amps: 0, st: 0 };
-      a.n++;
-      if (!outage && isFinite(m.r_cab)) { a.cab += m.r_cab; a.cabn++; }
-      if (!outage && isFinite(m.r_evap)) { a.evap += m.r_evap; a.evapn++; }
-      if (!outage && isFinite(m.r_amps)) a.amps = Math.max(a.amps, m.r_amps);
-      a.st = outage ? 9 : this.c.state_;
-      if (this.t % 60000 === 0) {
-        this.hist.push({
-          cab: a.cabn ? a.cab / a.cabn : null, evap: a.evapn ? a.evap / a.evapn : null,
-          amps: outage || this.m.f.current_dead ? null : a.amps, st: a.st,
-        });
-        if (this.hist.length > MAX_HIST) this.hist.shift();
-        this.minuteAcc = null;
-      }
-    }
-
-    outage(min) {
+    outage(min, reason) {
       if (this.outageUntil > 0) return 'already out';
       this.saved = JSON.parse(JSON.stringify(this.c.p));
       this.outageStart = this.t;
       this.outageUntil = this.t + min * 60000;
-      this.log('info', `Power cut for ${min} min (simulated)`);
+      this.pendingReason = reason || null;
+      if (!reason) this.log('info', `Power cut for ${min} min (simulated)`);
       return `power cut for ${min} min`;
+    }
+
+    crash() {
+      // Freeze the last 10 min (1 s) and last 30 s (10 Hz) like the firmware's black box.
+      const s = this.hist.sec.slice(-600);
+      const f = { amps: [], v5: [], comp: [], heat: [] };
+      for (const x of this.hist.sec.slice(-30)) for (let k = 0; k < 10; k++) {
+        f.amps.push(x.amps == null ? null : Math.max(0, Math.round((x.amps + (Math.random() - 0.5) * 0.04) * 100) / 100));
+        f.v5.push(Math.round(((x.v5 || 5.05) + (Math.random() - 0.5) * 0.02) * 100) / 100);
+        f.comp.push(x.comp); f.heat.push(x.heat);
+      }
+      const c = this.c;
+      this.bb = {
+        have: true, demo: true, reason: 'panic', t: this.now(),
+        s: { cab: s.map((x) => x.cab), evap: s.map((x) => x.evap), amps: s.map((x) => x.amps), st: s.map((x) => x.st), comp: s.map((x) => x.comp), heat: s.map((x) => x.heat), door: s.map((x) => x.door) },
+        f,
+        snap: {
+          state: FC.STATE_NAMES[c.state_], state_s: c.stateSeconds(), alerts: FC.ALERT_CODES.filter((_, i) => c.alerts[i]),
+          def_h: Math.round(c.hoursToDefrost() * 100) / 100, uptime_s: Math.floor((this.t - this.bootT) / 1000),
+          last_task: 'network (stopped checking in 6.2 s before reset)', heap_min_kb: 41,
+          stack_kb: { control: 3.1, net: 1.9, loop: 4.4, sampler: 1.2 }, rssi: -58, net_last: 'ntfy poll, 6.4 s before reset', fw: '1.1.0-demo',
+        },
+      };
+      this.log('alert', 'Controller crashed (simulated)');
+      return this.outage(0.1, 'panic');
     }
   }
 
@@ -745,47 +986,46 @@ nav.tabs button[hidden]{display:none}
 
   const r1 = (v, d = 1) => (v == null || !isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
+  function testJson(c) {
+    const t = c.p.test;
+    if (!t.active && !t.end_reason) return null;
+    return {
+      active: t.active, elapsed_s: Math.round(t.elapsed_s), limit_s: t.limit_s,
+      avg: t.t_time ? r1(t.t_sum / t.t_time) : null, min: t.t_time ? r1(t.t_min) : null, max: t.t_time ? r1(t.t_max) : null,
+      out_pct: t.elapsed_s ? Math.round(100 * t.out_band_s / t.elapsed_s) : 0,
+      duty_pct: t.elapsed_s ? Math.round(100 * t.comp_on_s / t.elapsed_s) : 0, base_duty_pct: Math.round(100 * t.base_duty),
+      defrosts: t.defrosts, peak_avg: t.defrosts ? r1(t.def_peak_sum / t.defrosts, 0) : null, peak_min: t.defrosts ? r1(t.def_peak_min, 0) : null,
+      end: TE_NAMES[t.end_reason] || '', end_alert: t.end_reason === 5 ? FC.ALERT_CODES[t.end_alert] : '',
+    };
+  }
+
   function state() {
-    const c = sim.c, m = sim.m, bl = c.p.bl, out = sim.outageUntil > 0;
+    const c = sim.c, m = sim.m, bl = c.p.bl, out = sim.outageUntil > 0, S = c.s;
     const alerts = [];
     FC.ALERT_CODES.forEach((code, i) => { if (c.alerts[i]) alerts.push(code); });
     return {
-      fw: '1.0.0-demo', sim: true, demo: true, speed: sim.speed, up: Math.floor(sim.t / 1000),
+      fw: '1.1.0-demo', sim: true, demo: true, speed: sim.speed, up: Math.floor((sim.t - sim.bootT) / 1000),
       time: sim.now(), outage: out,
       st: out ? 'POWER OUT' : FC.STATE_NAMES[c.state_], st_s: c.stateSeconds(),
-      src: FC.SRC_NAMES[c.src],
-      cab: out ? null : r1(m.r_cab), evap: out ? null : r1(m.r_evap),
-      bak: out || !sim.settings.backup_sensor ? null : r1(m.r_bak),
-      amps: out || !sim.settings.current_sensor ? null : r1(m.r_amps, 2),
+      src: FC.SRC_NAMES[c.src], test: testJson(c),
+      cab: out || !S.cab_sensor ? null : r1(m.r_cab), evap: out || !S.evap_sensor ? null : r1(m.r_evap),
+      bak: out || !S.backup_sensor ? null : r1(m.r_bak),
+      amps: out || !S.current_sensor ? null : r1(m.r_amps, 2),
+      door: out || !S.door_sensor ? null : m.r_door, door_opens_24h: S.door_sensor ? sim.hist.doors24h() : null,
+      v5: out || !S.v5_sensor ? null : r1(m.r_v5, 2),
       comp: sim.comp ? 1 : 0, heat: sim.heat ? 1 : 0,
-      sp: c.s.setpoint_f, diff: c.s.diff_f, warm: c.s.warm_alarm_f,
+      sp: S.setpoint_f, diff: S.diff_f, warm: S.warm_alarm_f,
       def_h: r1(c.hoursToDefrost(), 2),
       alerts, stalls: c.stalls,
       bl: { on: r1(bl.on_s / 60), off: r1(bl.off_s / 60), heat: r1(bl.heat_s / 60), n: bl.cycles, ready: FC.blReady(bl) },
       net: { rssi: -58, ip: 'demo', ntfy: !!sim.settings.ntfy_topic, hb: !!sim.settings.hc_url },
-      reset: 'poweron', stage: 3,
+      reset: sim.resetReason, stage: 3, safe: false, bb: !!sim.bb,
       model: { cab: r1(m.cab_t, 2), evap: r1(m.evap_t, 2), frost: r1(m.frost, 2), ambient: m.p.ambient_f, doors: m.p.doors_per_day },
       faults: m.f,
     };
   }
 
-  function history(h) {
-    const want = Math.min(Math.round(h * 60), sim.hist.length);
-    const src = sim.hist.slice(sim.hist.length - want);
-    const step = Math.max(1, Math.ceil(src.length / 600));
-    const out = { step: step * 60, end: sim.now(), cab: [], evap: [], amps: [], st: [] };
-    for (let i = 0; i < src.length; i += step) {
-      const seg = src.slice(i, i + step);
-      const avg = (k) => { const v = seg.map((x) => x[k]).filter((x) => x != null); return v.length ? r1(v.reduce((a, b) => a + b, 0) / v.length, 2) : null; };
-      const amps = seg.map((x) => x.amps).filter((x) => x != null);
-      out.cab.push(avg('cab')); out.evap.push(avg('evap'));
-      out.amps.push(amps.length ? r1(Math.max(...amps), 2) : null);
-      out.st.push(seg[seg.length - 1].st);
-    }
-    return out;
-  }
-
-  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000 };
+  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000, sim_mode: true, sim_speed: 60 };
   Object.assign(sim.settings, NET_DEFAULTS);
 
   function settings() { return Object.assign({}, sim.settings); }
@@ -793,7 +1033,7 @@ nav.tabs button[hidden]{display:none}
     Object.assign(sim.settings, obj);
     const core = FC.defaultSettings();
     for (const k in core) if (k in sim.settings) sim.c.s[k] = sim.settings[k];
-    sim.m.f.backup_present = !!sim.settings.backup_sensor || sim.m.f.backup_present;
+    if (sim.settings.backup_sensor) sim.m.f.backup_present = true;
     sim.log('info', 'Settings saved');
     return settings();
   }
@@ -807,12 +1047,18 @@ nav.tabs button[hidden]{display:none}
       case 'test_comp': return ctl.cmdTest(true, false, a.s || 10) ? res(true, 'Compressor relay on') : res(false, ctl.refusal);
       case 'test_heat': return ctl.cmdTest(false, true, a.s || 10) ? res(true, 'Heater relay on') : res(false, ctl.refusal);
       case 'end_test': ctl.cmdEndTest(); return res(true, 'Test ended');
+      case 'bltest_start': return ctl.cmdBaselineTest(true) ? (sim.prevTest = true, sim.log('info', 'Baseline test started'), res(true, 'Baseline test started')) : res(false, ctl.refusal);
+      case 'bltest_stop': return ctl.cmdBaselineTest(false) ? res(true, 'Baseline test stopped') : res(false, ctl.refusal);
+      case 'bltest_clear': if (!ctl.p.test.active) ctl.p.test = FC.newTest(); return res(true, 'Cleared');
       case 'cal_ice': case 'cal_point': case 'cal_reset': return res(true, 'Calibration is simulated in the demo (sensors are perfect here)');
+      case 'cal_door_closed': case 'cal_door_open': return res(true, 'Door calibration is simulated in the demo');
+      case 'bb_clear': sim.bb = null; return res(true, 'Black box cleared');
+      case 'crash_test': case 'sim_crash': sim.crash(); return res(true, 'Crashed on purpose. Watch it reboot, then open the black box');
       case 'ntfy_test': return res(!!sim.settings.ntfy_topic, sim.settings.ntfy_topic ? 'Demo: a test notification would be sent now' : 'Set a topic first');
       case 'reboot': sim.outage(0.05); return res(true, 'Rebooting');
       case 'sim_speed': sim.speed = Math.max(1, Math.min(3600, Number(a.v) || 1)); return res(true, `Speed ${sim.speed}×`);
-      case 'sim_door': m.doorOpen(); sim.log('info', 'Door opened (simulated)'); return res(true, 'Door opened');
-      case 'sim_frost': m.frost += Number(a.v) || 0.5; sim.log('info', 'Added frost to the coil'); return res(true, 'Frost added');
+      case 'sim_door': m.doorOpen(); sim.log('info', 'Door opened briefly (simulated)'); return res(true, 'Door opened');
+      case 'sim_frost': m.frost += Number(a.v) || 0.5; sim.log('info', 'Added frost to the evap'); return res(true, 'Frost added');
       case 'sim_ambient': m.p.ambient_f = Number(a.v); return res(true, `Room ${m.p.ambient_f}°F`);
       case 'sim_doors': m.p.doors_per_day = Number(a.v); return res(true, `${m.p.doors_per_day} openings/day`);
       case 'sim_outage': return res(true, sim.outage(Number(a.v) || 30));
@@ -836,11 +1082,12 @@ nav.tabs button[hidden]{display:none}
 
   window.FC_API = {
     state: async () => state(),
-    history: async (h) => history(h),
+    history: async (h) => sim.hist.query(h),
     events: async () => ({ events: sim.events.slice(0, 100) }),
     settings: async () => settings(),
     saveSettings: async (o) => saveSettings(o),
     cmd: async (c, a) => cmd(c, a),
+    blackbox: async () => sim.bb || { have: false },
   };
 })();
 
@@ -854,6 +1101,7 @@ const HTTP = {
   state: () => j('/api/state'), history: (h) => j('/api/history?h=' + h), events: () => j('/api/events'),
   settings: () => j('/api/settings'), saveSettings: (o) => j('/api/settings', { method: 'POST', body: JSON.stringify(o) }),
   cmd: (c, a) => j('/api/cmd', { method: 'POST', body: JSON.stringify(Object.assign({ c }, a || {})) }),
+  blackbox: () => j('/api/blackbox'),
 };
 const API = window.FC_API || HTTP;
 const DEMO = !!window.FC_API;
@@ -865,13 +1113,14 @@ const STATE_UI = {
 };
 const ST_COL = ['var(--idle)', null, 'var(--cool)', 'var(--defrost)', 'var(--drip)', 'var(--test)'];
 const ALERT_TEXT = {
-  SENSOR_CAB: 'Cabinet sensor fault', SENSOR_EVAP: 'Coil sensor fault', SENSOR_BACKUP: 'Backup sensor not reading',
+  SENSOR_CAB: 'Cabinet sensor fault', SENSOR_EVAP: 'Evap sensor fault', SENSOR_BACKUP: 'Backup sensor not reading',
   SENSOR_MISMATCH: 'Cabinet and backup sensors disagree', FALLBACK: 'No temperature sensor: running the learned pattern',
   WARM: 'Freezer too warm', NOT_COOLING: 'Compressor running but not cooling', LONG_RUN: 'Compressor running nonstop',
   DEFROST_TIMEOUT: 'Defrost keeps hitting its time limit', HEATER_NO_CURRENT: 'Heater on but drawing no current',
   HEATER_STUCK: 'Heater on when it should be off', COMP_NO_CURRENT: 'Compressor on but drawing no current',
   COMP_STUCK: 'Compressor on when it should be off', COMP_STALL: 'Compressor stalling on start',
-  CURRENT_SENSOR: 'Current sensor not reading',
+  CURRENT_SENSOR: 'Current sensor not reading', DOOR_OPEN: 'Door left open', SENSOR_DOOR: 'Door sensor fault',
+  SUPPLY_LOW: '5 V supply low',
 };
 let S = null, view = 'live', histH = 24, lastHist = 0, lastSpark = 0, lastEv = 0, settingsCache = null, dirty = {};
 
@@ -893,9 +1142,13 @@ function renderLive() {
   $('stChip').innerHTML = `<i style="background:${col}"></i><span>${esc(label)}</span>`;
   $('stTime').textContent = s.st === 'POWER OUT' ? '' : 'for ' + dur(s.st_s);
   const t = s.src === 'backup' ? s.bak : s.cab;
-  $('bigT').textContent = s.src === 'baseline' ? '--' : fmtT(t);
-  $('srcNote').textContent = s.src === 'backup' ? 'From the backup sensor (cabinet sensor fault)'
-    : s.src === 'baseline' ? 'No working temperature sensor: running the learned on/off pattern'
+  const testing = s.test && s.test.active;
+  const blind = s.src === 'baseline' && !testing;
+  const shown = testing ? s.cab : t;
+  $('bigT').textContent = blind ? '--' : fmtT(shown);
+  $('srcNote').textContent = testing ? 'Baseline test: control is ignoring the sensors; this is the real temperature'
+    : s.src === 'backup' ? 'From the backup sensor (cabinet sensor fault)'
+    : blind ? 'No working temperature sensor: running the learned on/off pattern'
     : `Target ${fmtT(s.sp)}°F, compressor runs ${fmtT(s.sp - s.diff / 2)} to ${fmtT(s.sp + s.diff / 2)}°F`;
   // band
   const lo = s.sp - 12, hi = Math.max(s.warm + 4, s.sp + 20), pos = (v) => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
@@ -903,14 +1156,24 @@ function renderLive() {
   $('bZone').style.left = z0 + '%'; $('bZone').style.width = (z1 - z0) + '%';
   $('bWarm').style.left = pos(s.warm) + '%';
   const mk = $('bMark');
-  if (t == null || s.src === 'baseline') mk.style.display = 'none';
-  else { mk.style.display = ''; mk.style.left = pos(t) + '%'; mk.style.background = col; }
+  if (shown == null || blind) mk.style.display = 'none';
+  else { mk.style.display = ''; mk.style.left = pos(shown) + '%'; mk.style.background = col; }
   let labs = $('band').querySelectorAll('.lab'); labs.forEach((l) => l.remove());
   for (const [v, txt] of [[s.sp, 'target'], [s.warm, 'alarm ' + Math.round(s.warm) + '°']]) {
     const l = document.createElement('div'); l.className = 'lab'; l.style.left = pos(v) + '%'; l.textContent = txt; $('band').appendChild(l);
   }
   $('sEvap').textContent = s.evap == null ? '--' : fmtT(s.evap) + '°';
   $('sAmps').textContent = s.amps == null ? '--' : s.amps.toFixed(2) + ' A';
+  const hasDoor = s.door !== null && s.door !== undefined, hasV5 = s.v5 != null;
+  $('stats2').hidden = !hasDoor && !hasV5;
+  $('s2Door').hidden = $('s2Opens').hidden = !hasDoor; $('s2V5').hidden = !hasV5;
+  if (hasDoor) {
+    const dtxt = { 1: 'Open', 0: 'Closed', '-1': 'Calibrate', '-2': 'Fault' }[s.door];
+    $('sDoor').textContent = dtxt; $('sDoor').classList.toggle('door-open', s.door === 1);
+    $('sOpens').textContent = s.door_opens_24h == null ? '--' : s.door_opens_24h;
+  }
+  if (hasV5) $('sV5').textContent = s.v5.toFixed(2) + ' V';
+  renderTest(s); renderBB(s);
   $('sDef').textContent = s.st === 'DEFROST' ? 'now' : s.def_h == null ? '--' : s.def_h < 1 ? Math.round(s.def_h * 60) + ' min' : s.def_h.toFixed(1) + ' h';
   // alerts
   const ab = $('alertBox');
@@ -921,11 +1184,13 @@ function renderLive() {
   $('bEndDefrost').hidden = s.st !== 'DEFROST';
   const n = s.net || {};
   const rows = [
-    ['Control from', s.src === 'cab' ? 'cabinet sensor' : s.src === 'backup' ? 'backup sensor' : 'learned pattern'],
+    ['Control from', s.src === 'cab' ? 'cabinet sensor' : s.src === 'backup' ? 'backup sensor' : testing ? 'learned pattern (baseline test)' : 'learned pattern'],
     ['Compressor / heater', (s.comp ? 'on' : 'off') + ' / ' + (s.heat ? 'on' : 'off')],
     ['Baseline', s.bl.ready ? `ready (${s.bl.n} cycles)` : `learning (${s.bl.n}/20 cycles)`],
     ['Uptime', dur(s.up)],
     ['Last restart', { poweron: 'power on', brownout: 'BROWNOUT', panic: 'crash', watchdog: 'watchdog', sw: 'software', other: 'other' }[s.reset] || s.reset],
+    ...(s.safe ? [['Mode', 'SAFE MODE (crash loop), network limited']] : []),
+    ...(s.v5 != null ? [['5 V supply', s.v5.toFixed(2) + ' V']] : []),
     ['WiFi', DEMO ? 'demo' : (n.rssi ? n.rssi + ' dBm' : 'off') + (n.ip ? ' · ' + n.ip : '')],
     ['Phone alerts', n.ntfy ? 'on' : 'not set up'], ['Heartbeat', n.hb ? 'on' : 'not set up'],
     ['Firmware', s.fw + (s.stage ? ' · stage ' + s.stage : '')],
@@ -933,50 +1198,138 @@ function renderLive() {
   $('health').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
 }
 
+// ---------------------------------------------------------------- baseline test + black box
+const TEST_END = { user: 'Stopped by you', limit: 'Time limit reached', warm: 'Ended: got too warm, back to normal control', cold: 'Ended: got too cold, back to normal control', fault: 'Ended: a problem came up', sensor: 'Ended: cabinet sensor lost' };
+function dh(sec) { const h = sec / 3600; return h < 48 ? h.toFixed(1) + ' h' : (h / 24).toFixed(1) + ' d'; }
+function renderTest(s) {
+  const t = s.test, box = $('testBox');
+  if (!t) { box.innerHTML = ''; return; }
+  const pct = t.limit_s ? Math.min(100, 100 * t.elapsed_s / t.limit_s) : 0;
+  const head = t.active ? `Baseline test running · ${dh(t.elapsed_s)}${t.limit_s ? ' of ' + dh(t.limit_s) : ' (no limit)'}`
+    : esc(TEST_END[t.end] || 'Test ended') + (t.end_alert ? ` (${esc(ALERT_TEXT[t.end_alert] || t.end_alert)})` : '');
+  const stat = (k, v) => `<div>${k}<b>${v}</b></div>`;
+  box.innerHTML = `<div class="card tcard"><div class="cardh">${head}</div>
+    ${t.active && t.limit_s ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}
+    <p class="muted small" style="margin:0 0 10px">${t.active ? 'Running on the learned pattern only, while the real sensors watch. It drops back to normal control if the temperature drifts or a fault shows up.' : `Ran ${dh(t.elapsed_s)} on the learned pattern.`}</p>
+    <div class="tgrid">${stat('Average', t.avg == null ? '--' : fmtT(t.avg) + '°')}${stat('Range', t.min == null ? '--' : fmtT(t.min) + ' to ' + fmtT(t.max) + '°')}${stat('Outside band', t.out_pct + '%')}
+    ${stat('Duty', t.duty_pct + '%')}${stat('Normal duty', t.base_duty_pct + '%')}${stat('Defrosts', t.defrosts)}
+    ${t.defrosts ? stat('Evap peak, avg', t.peak_avg + '°') + stat('Evap peak, low', t.peak_min + '°') : ''}</div>
+    <div class="row" style="margin-top:12px">${t.active ? '<button data-c="bltest_stop">Stop test</button>' : '<button data-c="bltest_clear">Dismiss</button>'}</div></div>`;
+}
+let bbData = null, bbOpen = false;
+async function renderBB(s) {
+  const box = $('bbBox');
+  if (!s.bb) { box.innerHTML = ''; bbData = null; return; }
+  if (!bbData) { try { bbData = await API.blackbox(); } catch (e) { return; } }
+  if (!bbData || !bbData.have) { box.innerHTML = ''; return; }
+  if (box.dataset.t === String(bbData.t) && box.innerHTML) return;
+  box.dataset.t = bbData.t;
+  const sn = bbData.snap || {};
+  const kv = [['Reason', { panic: 'crash', watchdog: 'watchdog (something hung)', brownout: 'brownout (power sagged)', sw: 'software restart' }[bbData.reason] || bbData.reason],
+    ['When', bbData.t > 1e12 ? dayClock(bbData.t) : '--'], ['State', `${sn.state || '--'} for ${dur(sn.state_s)}`],
+    ['Alerts', (sn.alerts || []).length ? sn.alerts.map((a) => ALERT_TEXT[a] || a).join(', ') : 'none'],
+    ['Last task to check in', sn.last_task || '--'], ['Network was doing', sn.net_last || '--'],
+    ['Lowest free memory', sn.heap_min_kb != null ? sn.heap_min_kb + ' KB' : '--'],
+    ['Stack headroom', sn.stack_kb ? Object.entries(sn.stack_kb).map(([k, v]) => `${k} ${v} KB`).join(', ') : '--'],
+    ['Uptime before', dur(sn.uptime_s)], ['WiFi', sn.rssi ? sn.rssi + ' dBm' : '--'], ['Firmware', sn.fw || '--']];
+  box.innerHTML = `<div class="card bbcard"><div class="cardh"><span>Black box: last restart was a ${esc(kv[0][1])}</span></div>
+    <p class="muted small" style="margin:0 0 10px">What the controller was doing right before it restarted.${bbData.demo ? ' (Simulated in the demo.)' : ''}</p>
+    <details ${bbOpen ? 'open' : ''} id="bbDet"><summary class="muted small" style="cursor:pointer;margin-bottom:8px">Show the recording</summary>
+    <div class="cardh" style="margin-top:6px">Last 10 minutes</div><div class="fig short" id="bbS"><svg></svg></div>
+    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:#d1495b"></i>evap</span></div>
+    <div class="fig short" id="bbSA"><svg></svg></div><div class="legend"><span><i style="background:var(--ink)"></i>current</span></div>
+    <div class="cardh" style="margin-top:12px">Last 30 seconds, 10× a second</div><div class="fig short" id="bbF"><svg></svg></div>
+    <div class="legend"><span><i style="background:var(--ink)"></i>current</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>compressor relay</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>heater relay</span></div>
+    <div class="fig short" id="bbV"><svg></svg></div><div class="legend"><span><i style="background:var(--drip)"></i>5 V supply</span></div>
+    <dl class="kv" style="margin-top:12px">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></details>
+    <div class="row" style="margin-top:12px"><button data-c="bb_clear">Dismiss</button></div></div>`;
+  $('bbDet').addEventListener('toggle', (e) => { bbOpen = e.target.open; if (bbOpen) drawBB(); });
+  if (bbOpen) drawBB();
+}
+function drawBB() {
+  const b = bbData; if (!b || !b.have) return;
+  const n = b.s.cab.length;
+  chart($('bbS'), { step: 1, st: b.s.st, cab: b.s.cab, evap: b.s.evap }, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2 }], secs: true });
+  chart($('bbSA'), { step: 1, st: b.s.st, amps: b.s.amps }, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, secs: true });
+  const fst = b.f.comp.map((c, i) => (c ? 2 : b.f.heat[i] ? 3 : 1));
+  chart($('bbF'), { step: 0.1, st: fst, amps: b.f.amps }, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, secs: true });
+  chart($('bbV'), { step: 0.1, st: b.f.v5.map(() => 1), v5: b.f.v5 }, { series: [{ k: 'v5', c: 'var(--drip)', w: 1.6 }], minSpan: 0.4, secs: true });
+  void n;
+}
+
 // ---------------------------------------------------------------- charts
 function chart(el, d, o) {
   const svg = el.querySelector('svg'), W = el.clientWidth, H = el.clientHeight;
-  if (!W || !H || !d || !d.st.length) { svg.innerHTML = ''; return; }
+  if (!W || !H || !d || !d.st || !d.st.length) { svg.innerHTML = ''; return; }
   const narrow = W < 420, padL = 34, padR = 8, padT = 8, padB = 22, iw = W - padL - padR, ih = H - padT - padB;
   const n = d.st.length, xs = (i) => padL + (n <= 1 ? 0 : i / (n - 1) * iw);
-  const series = o.series.map((sr) => ({ ...sr, v: d[sr.k] }));
+  const series = o.series.map((sr) => ({ ...sr, v: d[sr.k] || [] }));
   let all = []; series.forEach((sr) => sr.v.forEach((v) => { if (v != null) all.push(v); }));
+  if (o.band && d[o.band[0]]) [o.band[0], o.band[1]].forEach((k) => d[k].forEach((v) => { if (v != null) all.push(v); }));
   (o.extra || []).forEach((v) => all.push(v));
   if (!all.length) all = [0, 1];
   let lo = Math.min(...all), hi = Math.max(...all);
   if (o.min != null) lo = Math.min(lo, o.min);
-  if (hi - lo < (o.minSpan || 4)) { const m = (hi + lo) / 2; lo = m - (o.minSpan || 4) / 2; hi = m + (o.minSpan || 4) / 2; }
+  if (o.max != null) hi = Math.max(hi, o.max);
+  const span = o.minSpan == null ? 4 : o.minSpan;
+  if (hi - lo < span) { const m = (hi + lo) / 2; lo = m - span / 2; hi = m + span / 2; }
   const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
   const ys = (v) => padT + ih - (v - lo) / (hi - lo) * ih;
   let g = '';
-  // state bands
   const bw = iw / Math.max(1, n - 1);
+  const coarse = !!o.coarse;
+  // background bands: fine data by state, coarse data by flags
+  const keyAt = (i) => coarse ? ((d.flags[i] & 2) ? 9 : (d.flags[i] & 1) ? 3 : 0) : d.st[i];
   let i0 = 0;
   for (let i = 1; i <= n; i++) {
-    if (i === n || d.st[i] !== d.st[i0]) {
-      const st = d.st[i0], col = st === 9 ? 'var(--out)' : ST_COL[st];
-      if (col) g += `<rect x="${xs(i0) - bw / 2}" y="${padT}" width="${(i - i0) * bw}" height="${ih}" fill="${col}" opacity="${st === 2 ? 0.13 : st === 9 ? 0.35 : 0.28}"/>`;
+    if (i === n || keyAt(i) !== keyAt(i0)) {
+      const st = keyAt(i0), col = st === 9 ? 'var(--out)' : ST_COL[st];
+      if (col && !(coarse && st === 0)) g += `<rect x="${xs(i0) - bw / 2}" y="${padT}" width="${(i - i0) * bw}" height="${ih}" fill="${col}" opacity="${st === 2 ? 0.13 : st === 9 ? 0.35 : coarse ? 0.22 : 0.28}"/>`;
       i0 = i;
     }
   }
   if (o.zone) g += `<rect x="${padL}" y="${ys(o.zone[1])}" width="${iw}" height="${Math.max(0, ys(o.zone[0]) - ys(o.zone[1]))}" fill="var(--acc)" opacity=".07"/>`;
-  // grid + labels
   const step = niceStep((hi - lo) / (narrow ? 3 : 4));
-  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
     const y = ys(v);
-    g += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${Math.round(v * 10) / 10}</text>`;
+    g += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${Math.round(v * 100) / 100}${o.unit || ''}</text>`;
   }
-  const span = (n - 1) * d.step / 3600, xt = narrow ? 3 : 5;
+  const spanS = (n - 1) * d.step, xt = narrow ? 3 : 5;
   for (let k = 0; k <= xt; k++) {
-    const i = Math.round(k / xt * (n - 1)), ago = span * (1 - k / xt);
-    const txt = k === xt ? 'now' : ago >= 48 ? Math.round(ago / 24) + 'd' : Math.round(ago) + 'h';
+    const i = Math.round(k / xt * (n - 1)), ago = spanS * (1 - k / xt);
+    const txt = k === xt ? 'now' : ago >= 172800 ? Math.round(ago / 86400) + 'd' : ago >= 3600 ? Math.round(ago / 3600) + 'h' : ago >= 60 ? Math.round(ago / 60) + 'm' : Math.round(ago) + 's';
     g += `<text x="${xs(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === xt ? 'end' : 'middle'}" font-size="11" fill="var(--muted)">${txt}</text>`;
+  }
+  // baseline test strip along the top
+  if (d.flags) {
+    let t0 = -1;
+    for (let i = 0; i <= n; i++) {
+      const on = i < n && (d.flags[i] & 4);
+      if (on && t0 < 0) t0 = i;
+      if (!on && t0 >= 0) { g += `<rect x="${xs(t0) - bw / 2}" y="${padT}" width="${(i - t0) * bw}" height="4" fill="var(--test)"/>`; t0 = -1; }
+    }
+  }
+  // min/max band
+  if (o.band && d[o.band[0]] && d[o.band[1]]) {
+    const a = d[o.band[0]], b = d[o.band[1]];
+    let top = '', bot = '';
+    const segs = [];
+    let cur = [];
+    for (let i = 0; i < n; i++) { if (a[i] == null || b[i] == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(i); }
+    if (cur.length) segs.push(cur);
+    for (const sg of segs) {
+      top = sg.map((i) => `${xs(i).toFixed(1)},${ys(b[i]).toFixed(1)}`).join(' ');
+      bot = sg.slice().reverse().map((i) => `${xs(i).toFixed(1)},${ys(a[i]).toFixed(1)}`).join(' ');
+      g += `<polygon points="${top} ${bot}" fill="var(--acc)" opacity=".18"/>`;
+    }
   }
   for (const sr of series) {
     let p = '', pen = false;
     sr.v.forEach((v, i) => { if (v == null) { pen = false; return; } p += (pen ? 'L' : 'M') + xs(i).toFixed(1) + ' ' + ys(v).toFixed(1); pen = true; });
     g += `<path d="${p}" fill="none" stroke="${sr.c}" stroke-width="${sr.w || 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }
+  // door openings as ticks along the bottom
+  if (o.doors && d.doors) d.doors.forEach((c, i) => { if (c > 0) g += `<rect x="${xs(i) - 1}" y="${padT + ih - 10}" width="2.5" height="10" fill="var(--defrost)"/>`; });
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML = g;
 }
@@ -986,15 +1339,21 @@ let sparkData = null, histData = null;
 async function loadSpark() { try { sparkData = await API.history(6); drawSpark(); } catch (e) {} }
 function drawSpark() { if (!S || !sparkData) return; chart($('spark'), sparkData, { series: [{ k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], extra: [S.sp - S.diff / 2, S.sp + S.diff / 2] }); }
 async function loadHist() { try { histData = await API.history(histH); drawHist(); } catch (e) {} }
+const TIER_NOTE = { sec: 'Every second (kept in memory for the last hour)', min: 'Minute averages', '10m': '10-minute averages, shaded band shows min to max', hour: 'Hourly averages, shaded band shows min to max', day: 'Daily averages, shaded band shows min to max' };
 function drawHist() {
   if (!histData || !S) return;
-  chart($('histT'), histData, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2] });
-  chart($('histA'), histData, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1 });
+  const coarse = !['sec', 'min'].includes(histData.tier);
+  $('tierNote').textContent = TIER_NOTE[histData.tier] || '';
+  chart($('histT'), histData, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], band: coarse ? ['cab_min', 'cab_max'] : null, coarse, doors: true });
+  const dv = histData.duty.filter((v) => v != null);
+  $('dutyNote').textContent = dv.length ? 'avg ' + Math.round(dv.reduce((a, b) => a + b, 0) / dv.length) + '%' : '';
+  chart($('histD'), histData, { series: [{ k: 'duty', c: 'var(--cool)', w: 1.8 }], min: 0, max: 100, minSpan: 10, coarse: true, unit: '%' });
+  chart($('histA'), histData, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, coarse });
   const b = S.bl;
   $('blState').textContent = b.ready ? 'ready' : `learning ${b.n}/20`;
   $('blKv').innerHTML = [['Compressor on', b.on ? b.on.toFixed(0) + ' min' : '--'], ['Compressor off', b.off ? b.off.toFixed(0) + ' min' : '--'], ['Defrost heater time', b.heat ? b.heat.toFixed(0) + ' min' : '--'], ['Cycles learned', b.n]].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
-const ro = new ResizeObserver(() => { drawSpark(); drawHist(); });
+const ro = new ResizeObserver(() => { drawSpark(); drawHist(); if (bbOpen) drawBB(); });
 ro.observe($('spark')); ro.observe($('histT'));
 
 // ---------------------------------------------------------------- log
@@ -1013,7 +1372,7 @@ const SCHEMA = [
   ] },
   { g: 'Defrost', items: [
     ['defrost_interval_h', 'Defrost every', 'num', 'h of run', 0.5, 'Counted in compressor run time, like the stock board.'],
-    ['defrost_end_f', 'End when coil reaches', 'num', '°F', 1],
+    ['defrost_end_f', 'End when evap reaches', 'num', '°F', 1],
     ['defrost_max_min', 'Longest defrost', 'num', 'min', 1],
     ['drip_min', 'Drain time after', 'num', 'min', 1],
   ] },
@@ -1027,7 +1386,15 @@ const SCHEMA = [
     ['hc_url', 'Heartbeat URL', 'text', null, null, 'From healthchecks.io. You get alerted if the freezer stops checking in (power loss, crash, WiFi down).'],
   ], buttons: [['ntfy_test', 'Send test alert']] },
   { g: 'Display', items: [['bright', 'Brightness', 'range', '%'], ['night_dim', 'Dim at night (11pm to 6am)', 'bool']] },
-  { g: 'Sensors', items: [['backup_sensor', 'Backup sensor (DS18B20) installed', 'bool'], ['current_sensor', 'Current sensor installed', 'bool']], cal: true },
+  { g: 'Sensors installed', note: 'Uncheck anything not fitted. It stops fault alerts for that sensor and the logic adapts (no evap sensor = defrost by time).', items: [
+    ['cab_sensor', 'Cabinet sensor (stock)', 'bool'], ['evap_sensor', 'Evap sensor (stock)', 'bool'],
+    ['backup_sensor', 'Backup sensor (DS18B20)', 'bool'], ['current_sensor', 'Current sensor (ACS712)', 'bool'],
+    ['door_sensor', 'Door sensor (hall)', 'bool'], ['v5_sensor', '5 V supply monitor', 'bool'],
+    ['door_alarm_min', 'Door-open alert after', 'num', 'min', 1],
+  ], cal: true },
+  { g: 'Baseline test', note: 'Runs the freezer on the learned pattern only (as if both temperature sensors died) while the real sensors watch. Ends early if the temperature drifts past the limits below or a real fault appears. The baseline doesn\'t learn during the test.', items: [
+    ['bltest_max_h', 'Length (0 = no limit)', 'num', 'h', 1], ['bltest_hi_f', 'End if warmer than target by', 'num', '°F', 1], ['bltest_lo_f', 'End if colder than target by', 'num', '°F', 1],
+  ], buttons: [['bltest_start', 'Start test'], ['bltest_stop', 'Stop test']] },
   { g: 'Relay test', test: true, items: [] },
   { g: 'Advanced', closed: true, note: 'Defaults follow the Whirlpool tech sheet. Change with care.', items: [
     ['min_off_s', 'Compressor rest before restart', 'num', 's', 10], ['min_on_s', 'Shortest compressor run', 'num', 's', 10],
@@ -1038,7 +1405,7 @@ const SCHEMA = [
     ['stall_a', 'Stall above', 'num', 'A', 0.1], ['stall_s', 'For', 'num', 's', 1],
     ['fallback_bias', 'Fallback runs colder by', 'num', '×', 0.05], ['div_r', 'Thermistor divider resistor', 'num', 'Ω', 100],
     ['sim_mode', 'Simulation mode (relays off; board restarts)', 'bool'], ['sim_speed', 'Simulation speed', 'num', '×', 1],
-  ] },
+  ], buttons: [['crash_test', 'Crash on purpose (tests the black box)']] },
 ];
 function fieldHTML([k, label, type, unit, step, help]) {
   const v = settingsCache[k];
@@ -1065,9 +1432,11 @@ function renderSettings() {
 }
 function calHTML() {
   return `<div class="f wide"><label>Calibrate</label><div class="h">Put a sensor in a cup of ice water, wait 3 minutes, then tap its button. For a second point, set its reading to what your thermometer shows right next to it.</div></div>
-  ${['cab', 'evap'].map((s) => `<div class="row" style="margin:8px 0"><button type="button" data-c="cal_ice" data-s="${s}">${s === 'cab' ? 'Cabinet' : 'Coil'} in ice water</button>
+  ${['cab', 'evap'].map((s) => `<div class="row" style="margin:8px 0"><button type="button" data-c="cal_ice" data-s="${s}">${s === 'cab' ? 'Cabinet' : 'Evap'} in ice water</button>
   <div style="display:flex;gap:6px;flex:1 1 200px"><input type="number" step="0.1" placeholder="°F" id="calv_${s}"><button type="button" data-c="cal_point" data-s="${s}" style="flex:none">Set</button></div>
-  <button type="button" data-c="cal_reset" data-s="${s}" class="warn" style="flex:0 1 auto">Reset</button></div>`).join('')}`;
+  <button type="button" data-c="cal_reset" data-s="${s}" class="warn" style="flex:0 1 auto">Reset</button></div>`).join('')}
+  <div class="f wide"><label>Door sensor</label><div class="h">Close the door and tap "Closed", then open it wide and tap "Open". The switch points go between the two, with a gap so it can't flicker.</div></div>
+  <div class="row" style="margin:8px 0"><button type="button" data-c="cal_door_closed">Door is closed now</button><button type="button" data-c="cal_door_open">Door is open now</button></div>`;
 }
 function testHTML() {
   return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. The compressor test waits out the 5-minute rest if it just ran.</p>
@@ -1088,7 +1457,7 @@ async function loadSettings() { try { settingsCache = await API.settings(); rend
 // ---------------------------------------------------------------- sim
 const FAULTS = [
   ['cab', 'Cabinet sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted'], [3, 'Reads 10°F high'], [4, 'Stuck']]],
-  ['evap', 'Coil sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted']]],
+  ['evap', 'Evap sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted']]],
   ['backup_present', 'Backup sensor', [[0, 'Not installed'], [1, 'Installed']]],
   ['backup', 'Backup sensor health', [[0, 'OK'], [1, 'Disconnected']]],
   ['current_dead', 'Current sensor', [[0, 'OK'], [1, 'Dead']]],
@@ -1096,6 +1465,9 @@ const FAULTS = [
   ['comp', 'Compressor', [[0, 'OK'], [1, 'Dead'], [2, 'Stalling']]],
   ['comp_relay_stuck', 'Compressor relay', [[0, 'OK'], [1, 'Welded on']]],
   ['heat_relay_stuck', 'Heater relay', [[0, 'OK'], [1, 'Welded on']]],
+  ['door_stuck_open', 'Door', [[0, 'Normal'], [1, 'Left open']]],
+  ['door_sensor', 'Door sensor', [[0, 'OK'], [1, 'Wire broken']]],
+  ['v5_sag', '5 V supply', [[0, 'OK'], [1, 'Sagging']]],
 ];
 $('faultGrid').innerHTML = FAULTS.map(([k, l, opts]) => `<div><label for="f_${k}">${l}</label><select id="f_${k}" data-f="${k}">${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>`).join('');
 $('faultGrid').addEventListener('change', (e) => { const k = e.target.dataset.f; if (k) cmd('sim_fault', { k, v: Number(e.target.value) }); });
@@ -1121,13 +1493,19 @@ function renderSim() {
 document.body.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-c]'); if (!b) return;
   const c = b.dataset.c, s = b.dataset.s;
-  if (c === 'sim_reset' && !confirmTwice(b)) return;
+  if ((c === 'sim_reset' || c === 'crash_test' || c === 'sim_crash' || c === 'bltest_stop') && !confirmTwice(b)) return;
+  if (c === 'bb_clear') { bbData = null; }
   if (c === 'cal_point') { const v = Number($('calv_' + s).value); if (!$('calv_' + s).value) return toast('Type the temperature first'); return cmd(c, { s, f: v }); }
   if (c === 'test_comp' || c === 'test_heat') return cmd(c, { s: 10 });
   if (c === 'sim_outage') return cmd(c, { v: 30 });
   cmd(c, s ? { s } : undefined);
 });
-function confirmTwice(b) { if (b.dataset.armed) { delete b.dataset.armed; b.textContent = 'Restart simulation'; return true; } b.dataset.armed = 1; b.textContent = 'Tap again to restart'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Restart simulation'; }, 3000); return false; }
+function confirmTwice(b) {
+  if (b.dataset.armed) { delete b.dataset.armed; b.textContent = b.dataset.label; return true; }
+  b.dataset.label = b.textContent; b.dataset.armed = 1; b.textContent = 'Tap again to confirm';
+  setTimeout(() => { if (b.dataset.armed) { delete b.dataset.armed; b.textContent = b.dataset.label; } }, 3000);
+  return false;
+}
 $('bDefrost').onclick = () => cmd('defrost');
 $('bEndDefrost').onclick = () => cmd('end_defrost');
 document.querySelector('nav.tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) show(b.dataset.v); });

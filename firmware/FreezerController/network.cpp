@@ -13,7 +13,6 @@
 extern uint32_t bootLastSeen;
 extern volatile bool simOutageReq;
 extern volatile uint32_t simOutageMin;
-extern volatile bool restartReq;
 
 static WebServer server(80);
 static DNSServer dns;
@@ -100,8 +99,17 @@ static Field FIELDS[] = {
   {"warm_alarm_f", 'd', &ctl.s.warm_alarm_f, 0, 40, 0},
   {"warm_alarm_min", 'u', &ctl.s.warm_alarm_min, 5, 240, 0},
   {"long_run_h", 'd', &ctl.s.long_run_h, 1, 24, 0},
+  {"cab_sensor", 'b', &ctl.s.cab_sensor, 0, 1, 0},
+  {"evap_sensor", 'b', &ctl.s.evap_sensor, 0, 1, 0},
   {"backup_sensor", 'b', &ctl.s.backup_sensor, 0, 1, 0},
   {"current_sensor", 'b', &ctl.s.current_sensor, 0, 1, 0},
+  {"door_sensor", 'b', &ctl.s.door_sensor, 0, 1, 0},
+  {"v5_sensor", 'b', &ctl.s.v5_sensor, 0, 1, 0},
+  {"door_alarm_min", 'u', &ctl.s.door_alarm_min, 1, 60, 0},
+  {"v5_low_v", 'd', &ctl.s.v5_low_v, 4.0, 4.9, 0},
+  {"bltest_max_h", 'd', &ctl.s.bltest_max_h, 0, 720, 0},
+  {"bltest_hi_f", 'd', &ctl.s.bltest_hi_f, 3, 20, 0},
+  {"bltest_lo_f", 'd', &ctl.s.bltest_lo_f, 3, 20, 0},
   {"comp_min_a", 'd', &ctl.s.comp_min_a, 0.1, 3, 0},
   {"comp_max_a", 'd', &ctl.s.comp_max_a, 0.5, 5, 0},
   {"heater_min_a", 'd', &ctl.s.heater_min_a, 0.5, 6, 0},
@@ -163,6 +171,7 @@ static void applySettings(const String& body) {
 static const char* RESET_NAMES[] = {"poweron", "brownout", "panic", "watchdog", "sw", "other"};
 
 static void handleState() {
+  bbNet(NA_WEB);
   String s;
   s.reserve(1400);
   s = "{";
@@ -180,6 +189,31 @@ static void handleState() {
   jnum(s, "cab", live.cab); jnum(s, "evap", live.evap);
   jnum(s, "bak", ctl.s.backup_sensor ? live.bak : NAN);
   jnum(s, "amps", ctl.s.current_sensor ? live.amps : NAN, 2);
+  jnum(s, "door", ctl.s.door_sensor ? (double)live.door : NAN, 0);
+  jnum(s, "door_opens_24h", ctl.s.door_sensor ? (double)histDoors24h() : NAN, 0);
+  jnum(s, "v5", ctl.s.v5_sensor ? live.v5 : NAN, 2);
+  s += "\"safe\":"; s += safeMode ? "true," : "false,";
+  s += "\"bb\":"; s += bbHave() ? "true," : "false,";
+  {
+    const fc::TestStats& t = ctl.testStats();
+    if (!t.active && t.end_reason == fc::TE_NONE) s += "\"test\":null,";
+    else {
+      static const char* TE[] = {"", "user", "limit", "warm", "cold", "fault", "sensor"};
+      s += "\"test\":{\"active\":"; s += t.active ? "true," : "false,";
+      jnum(s, "elapsed_s", t.elapsed_s, 0); jnum(s, "limit_s", t.limit_s, 0);
+      jnum(s, "avg", t.t_time > 0 ? t.t_sum / t.t_time : NAN);
+      jnum(s, "min", t.t_time > 0 ? t.t_min : NAN); jnum(s, "max", t.t_time > 0 ? t.t_max : NAN);
+      jnum(s, "out_pct", t.elapsed_s > 0 ? 100 * t.out_band_s / t.elapsed_s : 0, 0);
+      jnum(s, "duty_pct", t.elapsed_s > 0 ? 100 * t.comp_on_s / t.elapsed_s : 0, 0);
+      jnum(s, "base_duty_pct", 100 * t.base_duty, 0);
+      jnum(s, "defrosts", t.defrosts, 0);
+      jnum(s, "peak_avg", t.defrosts ? t.def_peak_sum / t.defrosts : NAN, 0);
+      jnum(s, "peak_min", t.defrosts ? t.def_peak_min : NAN, 0);
+      jstr(s, "end", TE[t.end_reason < 7 ? t.end_reason : 0]);
+      jstr(s, "end_alert", t.end_reason == fc::TE_FAULT ? fc::alertCode((fc::Alert)t.end_alert) : "", false);
+      s += "},";
+    }
+  }
   jnum(s, "comp", ctl.outputs().comp, 0); jnum(s, "heat", ctl.outputs().heater, 0);
   jnum(s, "sp", ctl.s.setpoint_f); jnum(s, "diff", ctl.s.diff_f); jnum(s, "warm", ctl.s.warm_alarm_f);
   jnum(s, "def_h", ctl.hoursToDefrost(), 2);
@@ -226,33 +260,9 @@ static void handleState() {
 }
 
 static void handleHistory() {
+  bbNet(NA_WEB);
   double h = server.hasArg("h") ? server.arg("h").toDouble() : 24;
-  String s;
-  s.reserve(16000);
-  Lock l;
-  int want = min((int)(h * 60), hist_count);
-  int step = max(1, (want + 599) / 600);
-  int start = (hist_head - want + HIST_LEN) % HIST_LEN;
-  String cab = "[", evap = "[", amps = "[", st = "[";
-  for (int i = 0; i < want; i += step) {
-    double sc = 0, se = 0, am = -1; int nc = 0, ne = 0; uint8_t last = 0;
-    for (int k = i; k < i + step && k < want; k++) {
-      const HistPt& p = hist[(start + k) % HIST_LEN];
-      if (p.cab10 != NO_T) { sc += p.cab10 / 10.0; nc++; }
-      if (p.evap10 != NO_T) { se += p.evap10 / 10.0; ne++; }
-      if (p.amps20 != 255 && p.amps20 / 20.0 > am) am = p.amps20 / 20.0;
-      last = p.st;
-    }
-    char b[16];
-    if (i) { cab += ','; evap += ','; amps += ','; st += ','; }
-    if (nc) { snprintf(b, sizeof b, "%.2f", sc / nc); cab += b; } else cab += "null";
-    if (ne) { snprintf(b, sizeof b, "%.2f", se / ne); evap += b; } else evap += "null";
-    if (am >= 0) { snprintf(b, sizeof b, "%.2f", am); amps += b; } else amps += "null";
-    st += String(last);
-  }
-  s = "{\"step\":" + String(step * 60) + ",\"end\":" + String((double)nowEpoch() * 1000.0, 0) +
-      ",\"cab\":" + cab + "],\"evap\":" + evap + "],\"amps\":" + amps + "],\"st\":" + st + "]}";
-  server.send(200, "application/json", s);
+  server.send(200, "application/json", histJson(h));
 }
 
 static void handleEvents() {
@@ -314,6 +324,32 @@ static void handleCmd() {
     else if (c == "test_comp") { ok = ctl.cmdTest(true, false, secs); msg = ok ? "Compressor relay on" : ctl.lastRefusal(); }
     else if (c == "test_heat") { ok = ctl.cmdTest(false, true, secs); msg = ok ? "Heater relay on" : ctl.lastRefusal(); }
     else { ctl.cmdEndTest(); msg = "Test ended"; }
+  } else if (c == "bltest_start" || c == "bltest_stop" || c == "bltest_clear") {
+    Lock l;
+    if (c == "bltest_start") { ok = ctl.cmdBaselineTest(true); msg = ok ? "Baseline test started" : ctl.lastRefusal(); }
+    else if (c == "bltest_stop") { ok = ctl.cmdBaselineTest(false); msg = ok ? "Baseline test stopped" : ctl.lastRefusal(); }
+    else { ctl.clearTestResult(); msg = "Cleared"; }
+  } else if (c == "cal_door_closed" || c == "cal_door_open") {
+    if (simActive) { ok = false; msg = "Not available in sim mode"; }
+    else if (!ctl.s.door_sensor) { ok = false; msg = "Tick 'Door sensor' and save first"; }
+    else if (isnan(live.hall_mv)) { ok = false; msg = "Door sensor isn't reading"; }
+    else {
+      if (c == "cal_door_closed") cal.door_closed_mv = live.hall_mv; else cal.door_open_mv = live.hall_mv;
+      saveSettings();
+      double gap = fabs(cal.door_closed_mv - cal.door_open_mv);
+      msg = (cal.door_closed_mv && cal.door_open_mv)
+                ? (gap < 60 ? String("Readings too close (") + String(gap, 0) + " mV). Move the magnet closer"
+                            : String("Door calibrated (") + String(gap, 0) + " mV apart)")
+                : String("Saved. Now do the other position");
+    }
+  } else if (c == "bb_clear") {
+    bbClear(); msg = "Black box cleared";
+  } else if (c == "crash_test") {
+    addEvent(EV_INFO, "Crash test requested");
+    reply(true, "Crashing on purpose. Reconnect in about 20 s");
+    delay(500);
+    hwAllOff();
+    abort();  // panic -> reboot -> black box
   } else if (c == "cal_ice" || c == "cal_point" || c == "cal_reset") {
     String which; jget(body, "s", which);
     {
@@ -376,6 +412,7 @@ static String lastId;
 static bool bootNoticeSent = false;
 
 static bool postNote(const Note& n) {
+  bbNet(NA_NTFY_SEND);
   WiFiClientSecure cl;
   cl.setInsecure();  // ntfy content is low-stakes; skips certificate bundles
   HTTPClient http;
@@ -394,11 +431,13 @@ static String statusText() {
   Lock l;
   char b[200];
   double t = ctl.source() == fc::SRC_BACKUP ? live.bak : live.cab;
-  int n = snprintf(b, sizeof b, "%s for %u min. Cabinet %s°F, coil %.1f°F. Next defrost in %.1f h.",
+  if (ctl.baselineTest()) t = live.cab;
+  int n = snprintf(b, sizeof b, "%s for %u min. Cabinet %s°F, evap %.1f°F. Next defrost in %.1f h.",
                    fc::stateName(ctl.state()), (unsigned)(ctl.stateSeconds() / 60),
-                   ctl.source() == fc::SRC_BASELINE ? "--" : String(t, 1).c_str(), live.evap,
-                   ctl.hoursToDefrost());
+                   isnan(t) ? "--" : String(t, 1).c_str(), live.evap, ctl.hoursToDefrost());
   String s(b);
+  if (ctl.baselineTest()) s += " Baseline test running (" + String(ctl.testStats().elapsed_s / 3600.0, 1) + " h).";
+  if (ctl.s.door_sensor && live.door == 1) s += " Door is OPEN.";
   uint32_t m = ctl.alertMask();
   if (!m) s += " No problems.";
   else for (int i = 0; i < fc::AL_COUNT; i++) if (m & (1u << i)) { s += " ⚠ "; s += fc::alertText((fc::Alert)i); s += '.'; }
@@ -413,17 +452,20 @@ static void handlePhoneCommand(String msg) {
   if (msg == "status" || msg == "?") r = statusText();
   else if (msg == "defrost") { Lock l; r = ctl.cmdDefrost() ? "Defrost starting." : String("Can't: ") + ctl.lastRefusal(); }
   else if (msg == "end defrost") { Lock l; r = ctl.cmdEndDefrost() ? "Ending defrost." : String("Can't: ") + ctl.lastRefusal(); }
+  else if (msg == "end test") { Lock l; r = ctl.cmdBaselineTest(false) ? "Baseline test stopped." : String("Can't: ") + ctl.lastRefusal(); }
+  else if (msg == "test") { Lock l; const fc::TestStats& t = ctl.testStats(); r = t.active || t.end_reason ? testSummary(t) : String("No baseline test has run."); }
   else if (msg.startsWith("set ")) {
     double v = msg.substring(4).toDouble();
     if (v < -20 || v > 20 || msg.length() < 5) r = "Setpoint must be between -20 and 20°F.";
     else { { Lock l; ctl.s.setpoint_f = v; } saveSettings(); r = "Target set to " + String(v, 1) + "°F."; }
-  } else if (msg == "help") r = "Commands: status, defrost, end defrost, set <°F>, help";
-  else r = "Unknown command. Try: status, defrost, end defrost, set 0, help";
+  } else if (msg == "help") r = "Commands: status, defrost, end defrost, set <°F>, test, end test, help";
+  else r = "Unknown command. Try: status, defrost, end defrost, set 0, test, end test, help";
   addEvent(EV_INFO, "Phone: %s", msg.c_str());
   notify("Freezer", r.c_str(), 3, "speech_balloon");
 }
 
 static void pollCommands() {
+  bbNet(NA_NTFY_POLL);
   WiFiClientSecure cl;
   cl.setInsecure();
   HTTPClient http;
@@ -452,6 +494,7 @@ static void pollCommands() {
 }
 
 static void heartbeat() {
+  bbNet(NA_HEARTBEAT);
   WiFiClientSecure cl;
   cl.setInsecure();
   HTTPClient http;
@@ -463,8 +506,10 @@ static void heartbeat() {
 
 static void netTask(void*) {
   uint32_t booted = millis();
+  bbRegisterTask(TK_NET, xTaskGetCurrentTaskHandle());
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(500));
+    bbBeat(TK_NET);
     if (!wifiUp) continue;
 
     if (!bootNoticeSent && (timeValid() || millis() - booted > 90000)) {
@@ -480,6 +525,8 @@ static void netTask(void*) {
       } else snprintf(b, sizeof b, "Controller restarted (%s).", why.c_str());
       addEvent(EV_INFO, "%s", b);
       notify(simActive ? "Freezer (sim)" : "Freezer back online", b, prio, "electric_plug");
+      if (bbRecovered()) notify("Freezer recovered", "Left safe mode after repeated crashes. Network features are back. Check the black box in the app.", 4, "warning");
+      else if (bbHave() && prio >= 4) notify("Freezer", "A black box recording from before the restart is saved. Open the app to see it.", 3, "mag");
     }
 
     if (net.ntfy_topic[0]) {
@@ -495,6 +542,22 @@ static void netTask(void*) {
       heartbeat();
     }
   }
+}
+
+String testSummary(const fc::TestStats& t) {
+  static const char* WHY[] = {"", "Stopped by you", "Time limit reached", "Ended: got too warm", "Ended: got too cold",
+                              "Ended: a fault came up", "Ended: cabinet sensor lost"};
+  String s = t.active ? String("Running") : String(WHY[t.end_reason < 7 ? t.end_reason : 0]);
+  if (t.end_reason == fc::TE_FAULT) s += String(" (") + fc::alertText((fc::Alert)t.end_alert) + ")";
+  s += ". " + String(t.elapsed_s / 3600.0, 1) + " h on the learned pattern.";
+  if (t.t_time > 0)
+    s += " Avg " + String(t.t_sum / t.t_time, 1) + "°F, range " + String(t.t_min, 1) + " to " + String(t.t_max, 1) +
+         "°F, outside band " + String(t.elapsed_s > 0 ? 100 * t.out_band_s / t.elapsed_s : 0, 0) + "%.";
+  s += " Duty " + String(t.elapsed_s > 0 ? 100 * t.comp_on_s / t.elapsed_s : 0, 0) + "% vs normal " +
+       String(100 * t.base_duty, 0) + "%. " + String(t.defrosts) + " defrosts";
+  if (t.defrosts) s += ", evap peak avg " + String(t.def_peak_sum / t.defrosts, 0) + "°F";
+  s += ".";
+  return s;
 }
 
 // ------------------------------------------------------------------ begin / loop
@@ -529,6 +592,7 @@ void netBegin() {
   server.on("/api/settings", HTTP_GET, [] { server.send(200, "application/json", settingsJson()); });
   server.on("/api/settings", HTTP_POST, [] { applySettings(server.arg("plain")); server.send(200, "application/json", settingsJson()); });
   server.on("/api/cmd", HTTP_POST, handleCmd);
+  server.on("/api/blackbox", HTTP_GET, [] { bbNet(NA_WEB); server.send(200, "application/json", bbJson()); });
   server.on("/setup", HTTP_GET, [] { server.send_P(200, "text/html", SETUP_PAGE); });
   server.on("/setup", HTTP_POST, [] {
     Preferences w;

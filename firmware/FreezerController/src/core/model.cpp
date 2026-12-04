@@ -21,6 +21,8 @@ void FreezerModel::reset(double cab, double evap, double frost0) {
   r_evap_ = evap;
   r_bak_ = NAN;
   r_amps_ = 0;
+  r_v5_ = 5.05;
+  r_door_ = 0;
 }
 
 void FreezerModel::doorOpen() {
@@ -47,6 +49,7 @@ void FreezerModel::step(double dt_total, bool relay_comp, bool relay_heat) {
       if (next_door_s_ <= 0) { doorOpen(); next_door_s_ = 86400.0 / p.doors_per_day; }
     }
     if (door_s_ > 0) door_s_ -= dt;
+    bool door_open = door_s_ > 0 || f.door_stuck_open;
 
     double eff = 1.0 / (1.0 + frost * 0.8);  // frost insulates the coil
 
@@ -70,6 +73,10 @@ void FreezerModel::step(double dt_total, bool relay_comp, bool relay_heat) {
     if (fan) dc -= 0.0003 * eff * (cab_t - evap_t);
     else dc -= 0.00002 * (cab_t - evap_t);
     if (heat_on_) dc += 0.0004;
+    if (door_open) {  // warm, humid room air pouring in
+      dc += 0.002;
+      frost += dt / 3600.0 * 0.3 * p.humidity;
+    }
     cab_t += dc * dt;
     evap_t = new_e;
   }
@@ -97,10 +104,13 @@ void FreezerModel::step(double dt_total, bool relay_comp, bool relay_heat) {
     else if (f.comp == CF_OK) a += (comp_run_s_ <= 1.0) ? 5.5 : 1.0;  // start surge
   }
   if (heat_on_) a += 3.3;
-  if (door_s_ > 0) a += 0.3;  // door light
+  bool door_open = door_s_ > 0 || f.door_stuck_open;
+  if (door_open) a += 0.3;  // door light
   a += noise(0.02);
   if (a < 0) a = 0;
   r_amps_ = f.current_dead ? NAN : a;
+  r_door_ = f.door_sensor != SF_OK ? -2 : (door_open ? 1 : 0);
+  r_v5_ = (f.v5_sag ? 4.30 : 5.05) - 0.01 * a + noise(0.01);
 }
 
 }  // namespace fc

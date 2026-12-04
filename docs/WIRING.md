@@ -18,7 +18,7 @@ Two boxes connected by one 10-conductor ribbon under the door gasket (hinge side
 | 5 | Compressor relay | Comp relay **IN** | GPIO **26** |
 | 6 | Heater relay | Heater relay **IN** | GPIO **27** |
 | 7 | Cabinet thermistor | CN2 pin 2 | GPIO **34** (+ divider) |
-| 8 | Coil (evap) thermistor | CN2 pin 4 | GPIO **35** (+ divider) |
+| 8 | Evap thermistor | CN2 pin 4 | GPIO **35** (+ divider) |
 | 9 | Current sensor | ACS712 **OUT** | GPIO **32** (+ divider) |
 | 10 | Backup sensor (optional) | DS18B20 data | GPIO **25** (+ pull-up) |
 
@@ -44,7 +44,7 @@ Then:
 **Low-voltage side**:
 - HLK-5M05 +Vo / −Vo → relay modules **DC+ / DC−**, ACS712 **VCC / GND**, DS18B20 **VDD / GND**, and ribbon 1–4.
 - Relay modules: jumper on **H** (high-level trigger). Leave the DC+/JD+ and DC−/JD− jumpers on.
-- **CN2 (thermistors)**, 4-pin: pins 1 and 3 → GND; pin 2 (cabinet) → ribbon 7; pin 4 (coil) → ribbon 8. Thermistors have no polarity.
+- **CN2 (thermistors)**, 4-pin: pins 1 and 3 → GND; pin 2 (cabinet) → ribbon 7; pin 4 (evap) → ribbon 8. Thermistors have no polarity.
 - DS18B20 (optional): VDD 5 V, GND, data → ribbon 10. Mount it near the stock cabinet sensor.
 
 ## Door box (ESP32 + display)
@@ -52,15 +52,21 @@ Then:
 | Part | Connection |
 |------|-----------|
 | Cabinet thermistor divider | **22 kΩ** from 3V3 to GPIO 34, plus 0.1 µF from GPIO 34 to GND |
-| Coil thermistor divider | **22 kΩ** from 3V3 to GPIO 35, plus 0.1 µF from GPIO 35 to GND |
+| Evap thermistor divider | **22 kΩ** from 3V3 to GPIO 35, plus 0.1 µF from GPIO 35 to GND |
 | Current sensor divider | ribbon 9 → **10 kΩ** → GPIO 32; GPIO 32 → **20 kΩ** → GND |
 | DS18B20 pull-up | **4.7 kΩ** from 3V3 to GPIO 25 |
 | TFT VCC / GND | 3V3 / GND |
 | TFT SCL / SDA | GPIO **18** / GPIO **23** (it's SPI despite the labels) |
 | TFT RES / DC / CS / BLK | GPIO **4** / **17** / **5** / **21** |
-| Push button (optional) | GPIO **13** to GND (wakes the screen to full brightness) |
+| Push button (optional) | GPIO **13** to GND (wakes the screen; hold 5 s to leave safe mode) |
+| 49E hall sensor (door, optional) | Pin 1 → **3V3**, pin 2 → GND, pin 3 (out) → GPIO **33**, plus 0.1 µF from GPIO 33 to GND |
+| 5 V rail monitor (optional) | 5 V → **10 kΩ** → GPIO **36**; GPIO 36 → **10 kΩ** → GND |
 
 **Divider resistor**: 22 kΩ centers the readings on freezer temperatures. 10 kΩ works too, just set *Settings → Advanced → Thermistor divider resistor* to 10000.
+
+**Door sensor**: run the 49E from 3V3, not 5 V (at 5 V its output can swing past what the ESP32 pin tolerates). Mount it on the door edge near the door box, with a small magnet on the cabinet frame so it sits within about 10 mm when the door is closed. Either magnet pole works. Then in *Settings → Sensors installed*, tick *Door sensor*, save, and tap the two calibration buttons (door closed, then door open). The board sets the open/closed thresholds itself. If the two readings are less than 60 mV apart, move the magnet closer.
+
+**5 V monitor**: two equal resistors halve the rail so GPIO 36 sees about 2.5 V. Take the 5 V from the door box end of the ribbon, so it also catches voltage drop along the ribbon. Tick *5 V rail monitor* in settings. It alerts below 4.6 V by default, and the reading goes into the crash black box.
 
 **Never** put 5 V on the 3V3 pin or on any GPIO.
 

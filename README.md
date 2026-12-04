@@ -6,6 +6,11 @@ ESP32 replacement controller for a Whirlpool WZF34X16DW upright freezer, whose s
 - Survives failures: a dead cabinet sensor falls back to the backup sensor, then to a pattern learned from your freezer's own last week of running. The defrost countdown and baseline survive reboots.
 - Catches problems: stuck relays, dead heater, dead or stalling compressor, not cooling, too warm, sensor faults, brownouts and crashes.
 - Display on the door, a web app on your WiFi, ntfy phone alerts and commands, and a healthchecks.io heartbeat so you hear about it if the board loses power.
+- Optional door sensor (49E hall): ajar alarm, opens per day, door marks on the graphs. After a long opening, it runs the compressor sooner if it's on the learned pattern.
+- Baseline test: runs the freezer on the learned pattern alone (as if the cabinet sensor had died) while still watching the real temperature. You can run it for 1 hour to 30 days, or with no limit. It ends early if the freezer gets too warm or cold or a fault comes up, then gives you a summary.
+- History up to a year: 1-minute detail for 2 days, 10-minute for 8 days, hourly for 3 months, daily for 2 years. The coarse tiers keep min/max bands, so short spikes still show up. There's also a 1-second view of the last hour (not kept across reboots).
+- Crash black box: the last 10 minutes at 1 s, plus the last 30 s at 10 Hz (current, 5 V rail, relay pins), and a snapshot of the tasks. It survives crashes, watchdog resets and brownouts, but not a full power cut. Three crashes in a row put it into safe mode (control only, no network) for 6 hours.
+- Each sensor has an "installed" checkbox, so you can run without the door, 5 V, backup or current sensors.
 
 **Playable demo:** the same web app with a simulated freezer running in the browser (`dist/demo.html`).
 
@@ -75,6 +80,14 @@ The firmware's limits can't be overridden from the phone or the web app: minimum
 
 If the board stops checking in (power out, crash, WiFi down), healthchecks alerts you. When power returns, the board itself also reports roughly how long it was off.
 
+## Phone commands
+
+Send these to your command topic: `status`, `defrost`, `end defrost`, `set <°F>`, `test` (baseline test summary), `end test`, `help`.
+
+## Memory use
+
+History takes about 100 KB of RAM and is saved to flash hourly (so a power cut loses at most the last hour of fine detail). The black box uses about 5 KB of RTC-retained RAM, which isn't worn by rewriting.
+
 ## Calibration
 
 *Settings → Sensors*: put a sensor in a cup of ice water for 3 minutes, then tap "in ice water" (sets 32°F). For a second point, put your thermometer right next to the sensor in the freezer, type its reading, and tap Set. Two points correct both offset and slope.
@@ -88,7 +101,7 @@ python3 plot.py                 # graphs into sim/out/png
 ./host_sim trace && node crosscheck.js   # confirms web/engine.js matches the C++ core
 ```
 
-Scenarios: normal running, 95°F garage, cabinet sensor failure (with and without backup), drifting sensor, coil sensor failure, burned-out heater, dead compressor, stalling compressor, welded relays, dead current sensor, power cut mid-defrost, and a no-defrost run that recreates the old board's failure.
+Scenarios: normal running, 95°F garage, cabinet sensor failure (with and without backup), drifting sensor, evap sensor failure, evap sensor not fitted, door left open, door sensor fault, long door opening on the fallback pattern, 5 V sag, baseline test (a week, a bail-out, a time limit), burned-out heater, dead compressor, stalling compressor, welded relays, dead current sensor, power cut mid-defrost, and a no-defrost run that recreates the old board's failure.
 
 ## Changing the web app
 

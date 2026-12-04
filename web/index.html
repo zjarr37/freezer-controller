@@ -97,6 +97,17 @@ nav.tabs button[hidden]{display:none}
 .simgrid label{font-size:13px;color:var(--muted);display:block;margin-bottom:4px}
 .truth{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;font-size:13px;color:var(--muted)}
 .truth b{display:block;font-size:18px;color:var(--ink);font-variant-numeric:tabular-nums}
+.stats2{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.stats2[hidden]{display:none}.stats2 div{font-size:13px;color:var(--muted)}
+.stats2 b{display:block;font-size:17px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.door-open{color:var(--defrost)!important}
+.tcard{border-color:light-dark(#c9b3e6,#4a3466);background:light-dark(#faf6ff,#1b1428)}
+.tcard .cardh{color:var(--test)}
+.tgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px;font-size:13px;color:var(--muted)}
+.tgrid b{display:block;font-size:17px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{height:8px;border-radius:5px;background:var(--line);overflow:hidden;margin:10px 0 12px}.bar i{display:block;height:100%;background:var(--test)}
+.bbcard{border-color:#d6454566}
+.bbcard .cardh{color:var(--bad)}
 @media(max-width:420px){.simgrid{grid-template-columns:1fr}.f{grid-template-columns:minmax(0,1fr) 112px}}
 @media(prefers-reduced-motion:reduce){.band .mark{transition:none}}
 </style>
@@ -116,12 +127,19 @@ nav.tabs button[hidden]{display:none}
     <div class="muted small" id="srcNote">&nbsp;</div>
     <div class="band" id="band"><div class="track"></div><div class="zone" id="bZone"></div><div class="tick" id="bWarm"></div><div class="mark" id="bMark"></div></div>
     <div class="stats">
-      <div>Coil<b id="sEvap">--</b></div>
+      <div>Evap<b id="sEvap">--</b></div>
       <div>Current<b id="sAmps">--</b></div>
       <div>Next defrost<b id="sDef">--</b></div>
     </div>
+    <div class="stats2" id="stats2" hidden>
+      <div id="s2Door">Door<b id="sDoor">--</b></div>
+      <div id="s2Opens">Opened today<b id="sOpens">--</b></div>
+      <div id="s2V5">5 V supply<b id="sV5">--</b></div>
+    </div>
   </div>
   <div id="alertBox"></div>
+  <div id="testBox"></div>
+  <div id="bbBox"></div>
   <div class="card">
     <div class="cardh"><span>Last 6 hours</span><span class="muted small" id="sparkNote"></span></div>
     <div class="fig" id="spark"><svg></svg></div>
@@ -141,15 +159,21 @@ nav.tabs button[hidden]{display:none}
 
 <section class="view" id="v-hist">
   <div class="card">
-    <div class="seg" id="rangeSeg"><button data-h="6">6 h</button><button data-h="24" class="on">24 h</button><button data-h="72">3 days</button><button data-h="168">7 days</button></div>
+    <div class="seg" id="rangeSeg"><button data-h="1">1h</button><button data-h="6">6h</button><button data-h="24" class="on">24h</button><button data-h="168">7d</button><button data-h="720">1mo</button><button data-h="2160">3mo</button><button data-h="8760">1yr</button></div>
+    <p class="muted small" id="tierNote" style="margin:8px 0 0"></p>
   </div>
   <div class="card">
     <div class="cardh">Temperatures</div>
     <div class="fig tall" id="histT"><svg></svg></div>
-    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:#d1495b"></i>coil</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>cooling</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>defrost</span><span><i style="background:var(--out);opacity:.5;height:10px"></i>power out</span></div>
+    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:var(--acc);opacity:.2;height:10px"></i>min to max</span><span><i style="background:#d1495b"></i>evap</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>cooling</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>defrost</span><span><i style="background:var(--test);height:4px"></i>baseline test</span><span><i style="background:var(--defrost);width:3px;height:10px"></i>door opened</span><span><i style="background:var(--out);opacity:.5;height:10px"></i>power out</span></div>
   </div>
   <div class="card">
-    <div class="cardh">Current draw</div>
+    <div class="cardh"><span>Compressor duty</span><span class="muted small" id="dutyNote"></span></div>
+    <div class="fig short" id="histD"><svg></svg></div>
+    <p class="muted small" style="margin:8px 0 0">Share of time the compressor ran. A slow climb over months points to a worn gasket, dirty condenser or a leak.</p>
+  </div>
+  <div class="card">
+    <div class="cardh">Current draw <span class="muted small">peak</span></div>
     <div class="fig short" id="histA"><svg></svg></div>
   </div>
   <div class="card">
@@ -176,7 +200,7 @@ nav.tabs button[hidden]{display:none}
   </div>
   <div class="card">
     <div class="cardh">What's really happening <span class="muted small">(model, not sensors)</span></div>
-    <div class="truth"><div>Cabinet<b id="tCab">--</b></div><div>Coil<b id="tEvap">--</b></div><div>Frost load<b id="tFrost">--</b></div></div>
+    <div class="truth"><div>Cabinet<b id="tCab">--</b></div><div>Evap<b id="tEvap">--</b></div><div>Frost load<b id="tFrost">--</b></div></div>
   </div>
   <div class="card">
     <div class="cardh">Room</div>
@@ -189,7 +213,7 @@ nav.tabs button[hidden]{display:none}
   <div class="card">
     <div class="cardh">Break something</div>
     <div class="simgrid" id="faultGrid"></div>
-    <div class="row" style="margin-top:12px"><button data-c="sim_clear">Clear all faults</button><button class="warn" data-c="sim_reset">Restart simulation</button></div>
+    <div class="row" style="margin-top:12px"><button data-c="sim_clear">Clear all faults</button><button data-c="sim_crash">Simulate a crash</button><button class="warn" data-c="sim_reset">Restart simulation</button></div>
   </div>
 </section>
 </main>
@@ -213,6 +237,7 @@ const HTTP = {
   state: () => j('/api/state'), history: (h) => j('/api/history?h=' + h), events: () => j('/api/events'),
   settings: () => j('/api/settings'), saveSettings: (o) => j('/api/settings', { method: 'POST', body: JSON.stringify(o) }),
   cmd: (c, a) => j('/api/cmd', { method: 'POST', body: JSON.stringify(Object.assign({ c }, a || {})) }),
+  blackbox: () => j('/api/blackbox'),
 };
 const API = window.FC_API || HTTP;
 const DEMO = !!window.FC_API;
@@ -224,13 +249,14 @@ const STATE_UI = {
 };
 const ST_COL = ['var(--idle)', null, 'var(--cool)', 'var(--defrost)', 'var(--drip)', 'var(--test)'];
 const ALERT_TEXT = {
-  SENSOR_CAB: 'Cabinet sensor fault', SENSOR_EVAP: 'Coil sensor fault', SENSOR_BACKUP: 'Backup sensor not reading',
+  SENSOR_CAB: 'Cabinet sensor fault', SENSOR_EVAP: 'Evap sensor fault', SENSOR_BACKUP: 'Backup sensor not reading',
   SENSOR_MISMATCH: 'Cabinet and backup sensors disagree', FALLBACK: 'No temperature sensor: running the learned pattern',
   WARM: 'Freezer too warm', NOT_COOLING: 'Compressor running but not cooling', LONG_RUN: 'Compressor running nonstop',
   DEFROST_TIMEOUT: 'Defrost keeps hitting its time limit', HEATER_NO_CURRENT: 'Heater on but drawing no current',
   HEATER_STUCK: 'Heater on when it should be off', COMP_NO_CURRENT: 'Compressor on but drawing no current',
   COMP_STUCK: 'Compressor on when it should be off', COMP_STALL: 'Compressor stalling on start',
-  CURRENT_SENSOR: 'Current sensor not reading',
+  CURRENT_SENSOR: 'Current sensor not reading', DOOR_OPEN: 'Door left open', SENSOR_DOOR: 'Door sensor fault',
+  SUPPLY_LOW: '5 V supply low',
 };
 let S = null, view = 'live', histH = 24, lastHist = 0, lastSpark = 0, lastEv = 0, settingsCache = null, dirty = {};
 
@@ -252,9 +278,13 @@ function renderLive() {
   $('stChip').innerHTML = `<i style="background:${col}"></i><span>${esc(label)}</span>`;
   $('stTime').textContent = s.st === 'POWER OUT' ? '' : 'for ' + dur(s.st_s);
   const t = s.src === 'backup' ? s.bak : s.cab;
-  $('bigT').textContent = s.src === 'baseline' ? '--' : fmtT(t);
-  $('srcNote').textContent = s.src === 'backup' ? 'From the backup sensor (cabinet sensor fault)'
-    : s.src === 'baseline' ? 'No working temperature sensor: running the learned on/off pattern'
+  const testing = s.test && s.test.active;
+  const blind = s.src === 'baseline' && !testing;
+  const shown = testing ? s.cab : t;
+  $('bigT').textContent = blind ? '--' : fmtT(shown);
+  $('srcNote').textContent = testing ? 'Baseline test: control is ignoring the sensors; this is the real temperature'
+    : s.src === 'backup' ? 'From the backup sensor (cabinet sensor fault)'
+    : blind ? 'No working temperature sensor: running the learned on/off pattern'
     : `Target ${fmtT(s.sp)}°F, compressor runs ${fmtT(s.sp - s.diff / 2)} to ${fmtT(s.sp + s.diff / 2)}°F`;
   // band
   const lo = s.sp - 12, hi = Math.max(s.warm + 4, s.sp + 20), pos = (v) => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
@@ -262,14 +292,24 @@ function renderLive() {
   $('bZone').style.left = z0 + '%'; $('bZone').style.width = (z1 - z0) + '%';
   $('bWarm').style.left = pos(s.warm) + '%';
   const mk = $('bMark');
-  if (t == null || s.src === 'baseline') mk.style.display = 'none';
-  else { mk.style.display = ''; mk.style.left = pos(t) + '%'; mk.style.background = col; }
+  if (shown == null || blind) mk.style.display = 'none';
+  else { mk.style.display = ''; mk.style.left = pos(shown) + '%'; mk.style.background = col; }
   let labs = $('band').querySelectorAll('.lab'); labs.forEach((l) => l.remove());
   for (const [v, txt] of [[s.sp, 'target'], [s.warm, 'alarm ' + Math.round(s.warm) + '°']]) {
     const l = document.createElement('div'); l.className = 'lab'; l.style.left = pos(v) + '%'; l.textContent = txt; $('band').appendChild(l);
   }
   $('sEvap').textContent = s.evap == null ? '--' : fmtT(s.evap) + '°';
   $('sAmps').textContent = s.amps == null ? '--' : s.amps.toFixed(2) + ' A';
+  const hasDoor = s.door !== null && s.door !== undefined, hasV5 = s.v5 != null;
+  $('stats2').hidden = !hasDoor && !hasV5;
+  $('s2Door').hidden = $('s2Opens').hidden = !hasDoor; $('s2V5').hidden = !hasV5;
+  if (hasDoor) {
+    const dtxt = { 1: 'Open', 0: 'Closed', '-1': 'Calibrate', '-2': 'Fault' }[s.door];
+    $('sDoor').textContent = dtxt; $('sDoor').classList.toggle('door-open', s.door === 1);
+    $('sOpens').textContent = s.door_opens_24h == null ? '--' : s.door_opens_24h;
+  }
+  if (hasV5) $('sV5').textContent = s.v5.toFixed(2) + ' V';
+  renderTest(s); renderBB(s);
   $('sDef').textContent = s.st === 'DEFROST' ? 'now' : s.def_h == null ? '--' : s.def_h < 1 ? Math.round(s.def_h * 60) + ' min' : s.def_h.toFixed(1) + ' h';
   // alerts
   const ab = $('alertBox');
@@ -280,11 +320,13 @@ function renderLive() {
   $('bEndDefrost').hidden = s.st !== 'DEFROST';
   const n = s.net || {};
   const rows = [
-    ['Control from', s.src === 'cab' ? 'cabinet sensor' : s.src === 'backup' ? 'backup sensor' : 'learned pattern'],
+    ['Control from', s.src === 'cab' ? 'cabinet sensor' : s.src === 'backup' ? 'backup sensor' : testing ? 'learned pattern (baseline test)' : 'learned pattern'],
     ['Compressor / heater', (s.comp ? 'on' : 'off') + ' / ' + (s.heat ? 'on' : 'off')],
     ['Baseline', s.bl.ready ? `ready (${s.bl.n} cycles)` : `learning (${s.bl.n}/20 cycles)`],
     ['Uptime', dur(s.up)],
     ['Last restart', { poweron: 'power on', brownout: 'BROWNOUT', panic: 'crash', watchdog: 'watchdog', sw: 'software', other: 'other' }[s.reset] || s.reset],
+    ...(s.safe ? [['Mode', 'SAFE MODE (crash loop), network limited']] : []),
+    ...(s.v5 != null ? [['5 V supply', s.v5.toFixed(2) + ' V']] : []),
     ['WiFi', DEMO ? 'demo' : (n.rssi ? n.rssi + ' dBm' : 'off') + (n.ip ? ' · ' + n.ip : '')],
     ['Phone alerts', n.ntfy ? 'on' : 'not set up'], ['Heartbeat', n.hb ? 'on' : 'not set up'],
     ['Firmware', s.fw + (s.stage ? ' · stage ' + s.stage : '')],
@@ -292,50 +334,138 @@ function renderLive() {
   $('health').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
 }
 
+// ---------------------------------------------------------------- baseline test + black box
+const TEST_END = { user: 'Stopped by you', limit: 'Time limit reached', warm: 'Ended: got too warm, back to normal control', cold: 'Ended: got too cold, back to normal control', fault: 'Ended: a problem came up', sensor: 'Ended: cabinet sensor lost' };
+function dh(sec) { const h = sec / 3600; return h < 48 ? h.toFixed(1) + ' h' : (h / 24).toFixed(1) + ' d'; }
+function renderTest(s) {
+  const t = s.test, box = $('testBox');
+  if (!t) { box.innerHTML = ''; return; }
+  const pct = t.limit_s ? Math.min(100, 100 * t.elapsed_s / t.limit_s) : 0;
+  const head = t.active ? `Baseline test running · ${dh(t.elapsed_s)}${t.limit_s ? ' of ' + dh(t.limit_s) : ' (no limit)'}`
+    : esc(TEST_END[t.end] || 'Test ended') + (t.end_alert ? ` (${esc(ALERT_TEXT[t.end_alert] || t.end_alert)})` : '');
+  const stat = (k, v) => `<div>${k}<b>${v}</b></div>`;
+  box.innerHTML = `<div class="card tcard"><div class="cardh">${head}</div>
+    ${t.active && t.limit_s ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}
+    <p class="muted small" style="margin:0 0 10px">${t.active ? 'Running on the learned pattern only, while the real sensors watch. It drops back to normal control if the temperature drifts or a fault shows up.' : `Ran ${dh(t.elapsed_s)} on the learned pattern.`}</p>
+    <div class="tgrid">${stat('Average', t.avg == null ? '--' : fmtT(t.avg) + '°')}${stat('Range', t.min == null ? '--' : fmtT(t.min) + ' to ' + fmtT(t.max) + '°')}${stat('Outside band', t.out_pct + '%')}
+    ${stat('Duty', t.duty_pct + '%')}${stat('Normal duty', t.base_duty_pct + '%')}${stat('Defrosts', t.defrosts)}
+    ${t.defrosts ? stat('Evap peak, avg', t.peak_avg + '°') + stat('Evap peak, low', t.peak_min + '°') : ''}</div>
+    <div class="row" style="margin-top:12px">${t.active ? '<button data-c="bltest_stop">Stop test</button>' : '<button data-c="bltest_clear">Dismiss</button>'}</div></div>`;
+}
+let bbData = null, bbOpen = false;
+async function renderBB(s) {
+  const box = $('bbBox');
+  if (!s.bb) { box.innerHTML = ''; bbData = null; return; }
+  if (!bbData) { try { bbData = await API.blackbox(); } catch (e) { return; } }
+  if (!bbData || !bbData.have) { box.innerHTML = ''; return; }
+  if (box.dataset.t === String(bbData.t) && box.innerHTML) return;
+  box.dataset.t = bbData.t;
+  const sn = bbData.snap || {};
+  const kv = [['Reason', { panic: 'crash', watchdog: 'watchdog (something hung)', brownout: 'brownout (power sagged)', sw: 'software restart' }[bbData.reason] || bbData.reason],
+    ['When', bbData.t > 1e12 ? dayClock(bbData.t) : '--'], ['State', `${sn.state || '--'} for ${dur(sn.state_s)}`],
+    ['Alerts', (sn.alerts || []).length ? sn.alerts.map((a) => ALERT_TEXT[a] || a).join(', ') : 'none'],
+    ['Last task to check in', sn.last_task || '--'], ['Network was doing', sn.net_last || '--'],
+    ['Lowest free memory', sn.heap_min_kb != null ? sn.heap_min_kb + ' KB' : '--'],
+    ['Stack headroom', sn.stack_kb ? Object.entries(sn.stack_kb).map(([k, v]) => `${k} ${v} KB`).join(', ') : '--'],
+    ['Uptime before', dur(sn.uptime_s)], ['WiFi', sn.rssi ? sn.rssi + ' dBm' : '--'], ['Firmware', sn.fw || '--']];
+  box.innerHTML = `<div class="card bbcard"><div class="cardh"><span>Black box: last restart was a ${esc(kv[0][1])}</span></div>
+    <p class="muted small" style="margin:0 0 10px">What the controller was doing right before it restarted.${bbData.demo ? ' (Simulated in the demo.)' : ''}</p>
+    <details ${bbOpen ? 'open' : ''} id="bbDet"><summary class="muted small" style="cursor:pointer;margin-bottom:8px">Show the recording</summary>
+    <div class="cardh" style="margin-top:6px">Last 10 minutes</div><div class="fig short" id="bbS"><svg></svg></div>
+    <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:#d1495b"></i>evap</span></div>
+    <div class="fig short" id="bbSA"><svg></svg></div><div class="legend"><span><i style="background:var(--ink)"></i>current</span></div>
+    <div class="cardh" style="margin-top:12px">Last 30 seconds, 10× a second</div><div class="fig short" id="bbF"><svg></svg></div>
+    <div class="legend"><span><i style="background:var(--ink)"></i>current</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>compressor relay</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>heater relay</span></div>
+    <div class="fig short" id="bbV"><svg></svg></div><div class="legend"><span><i style="background:var(--drip)"></i>5 V supply</span></div>
+    <dl class="kv" style="margin-top:12px">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></details>
+    <div class="row" style="margin-top:12px"><button data-c="bb_clear">Dismiss</button></div></div>`;
+  $('bbDet').addEventListener('toggle', (e) => { bbOpen = e.target.open; if (bbOpen) drawBB(); });
+  if (bbOpen) drawBB();
+}
+function drawBB() {
+  const b = bbData; if (!b || !b.have) return;
+  const n = b.s.cab.length;
+  chart($('bbS'), { step: 1, st: b.s.st, cab: b.s.cab, evap: b.s.evap }, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2 }], secs: true });
+  chart($('bbSA'), { step: 1, st: b.s.st, amps: b.s.amps }, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, secs: true });
+  const fst = b.f.comp.map((c, i) => (c ? 2 : b.f.heat[i] ? 3 : 1));
+  chart($('bbF'), { step: 0.1, st: fst, amps: b.f.amps }, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, secs: true });
+  chart($('bbV'), { step: 0.1, st: b.f.v5.map(() => 1), v5: b.f.v5 }, { series: [{ k: 'v5', c: 'var(--drip)', w: 1.6 }], minSpan: 0.4, secs: true });
+  void n;
+}
+
 // ---------------------------------------------------------------- charts
 function chart(el, d, o) {
   const svg = el.querySelector('svg'), W = el.clientWidth, H = el.clientHeight;
-  if (!W || !H || !d || !d.st.length) { svg.innerHTML = ''; return; }
+  if (!W || !H || !d || !d.st || !d.st.length) { svg.innerHTML = ''; return; }
   const narrow = W < 420, padL = 34, padR = 8, padT = 8, padB = 22, iw = W - padL - padR, ih = H - padT - padB;
   const n = d.st.length, xs = (i) => padL + (n <= 1 ? 0 : i / (n - 1) * iw);
-  const series = o.series.map((sr) => ({ ...sr, v: d[sr.k] }));
+  const series = o.series.map((sr) => ({ ...sr, v: d[sr.k] || [] }));
   let all = []; series.forEach((sr) => sr.v.forEach((v) => { if (v != null) all.push(v); }));
+  if (o.band && d[o.band[0]]) [o.band[0], o.band[1]].forEach((k) => d[k].forEach((v) => { if (v != null) all.push(v); }));
   (o.extra || []).forEach((v) => all.push(v));
   if (!all.length) all = [0, 1];
   let lo = Math.min(...all), hi = Math.max(...all);
   if (o.min != null) lo = Math.min(lo, o.min);
-  if (hi - lo < (o.minSpan || 4)) { const m = (hi + lo) / 2; lo = m - (o.minSpan || 4) / 2; hi = m + (o.minSpan || 4) / 2; }
+  if (o.max != null) hi = Math.max(hi, o.max);
+  const span = o.minSpan == null ? 4 : o.minSpan;
+  if (hi - lo < span) { const m = (hi + lo) / 2; lo = m - span / 2; hi = m + span / 2; }
   const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
   const ys = (v) => padT + ih - (v - lo) / (hi - lo) * ih;
   let g = '';
-  // state bands
   const bw = iw / Math.max(1, n - 1);
+  const coarse = !!o.coarse;
+  // background bands: fine data by state, coarse data by flags
+  const keyAt = (i) => coarse ? ((d.flags[i] & 2) ? 9 : (d.flags[i] & 1) ? 3 : 0) : d.st[i];
   let i0 = 0;
   for (let i = 1; i <= n; i++) {
-    if (i === n || d.st[i] !== d.st[i0]) {
-      const st = d.st[i0], col = st === 9 ? 'var(--out)' : ST_COL[st];
-      if (col) g += `<rect x="${xs(i0) - bw / 2}" y="${padT}" width="${(i - i0) * bw}" height="${ih}" fill="${col}" opacity="${st === 2 ? 0.13 : st === 9 ? 0.35 : 0.28}"/>`;
+    if (i === n || keyAt(i) !== keyAt(i0)) {
+      const st = keyAt(i0), col = st === 9 ? 'var(--out)' : ST_COL[st];
+      if (col && !(coarse && st === 0)) g += `<rect x="${xs(i0) - bw / 2}" y="${padT}" width="${(i - i0) * bw}" height="${ih}" fill="${col}" opacity="${st === 2 ? 0.13 : st === 9 ? 0.35 : coarse ? 0.22 : 0.28}"/>`;
       i0 = i;
     }
   }
   if (o.zone) g += `<rect x="${padL}" y="${ys(o.zone[1])}" width="${iw}" height="${Math.max(0, ys(o.zone[0]) - ys(o.zone[1]))}" fill="var(--acc)" opacity=".07"/>`;
-  // grid + labels
   const step = niceStep((hi - lo) / (narrow ? 3 : 4));
-  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
     const y = ys(v);
-    g += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${Math.round(v * 10) / 10}</text>`;
+    g += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${Math.round(v * 100) / 100}${o.unit || ''}</text>`;
   }
-  const span = (n - 1) * d.step / 3600, xt = narrow ? 3 : 5;
+  const spanS = (n - 1) * d.step, xt = narrow ? 3 : 5;
   for (let k = 0; k <= xt; k++) {
-    const i = Math.round(k / xt * (n - 1)), ago = span * (1 - k / xt);
-    const txt = k === xt ? 'now' : ago >= 48 ? Math.round(ago / 24) + 'd' : Math.round(ago) + 'h';
+    const i = Math.round(k / xt * (n - 1)), ago = spanS * (1 - k / xt);
+    const txt = k === xt ? 'now' : ago >= 172800 ? Math.round(ago / 86400) + 'd' : ago >= 3600 ? Math.round(ago / 3600) + 'h' : ago >= 60 ? Math.round(ago / 60) + 'm' : Math.round(ago) + 's';
     g += `<text x="${xs(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === xt ? 'end' : 'middle'}" font-size="11" fill="var(--muted)">${txt}</text>`;
+  }
+  // baseline test strip along the top
+  if (d.flags) {
+    let t0 = -1;
+    for (let i = 0; i <= n; i++) {
+      const on = i < n && (d.flags[i] & 4);
+      if (on && t0 < 0) t0 = i;
+      if (!on && t0 >= 0) { g += `<rect x="${xs(t0) - bw / 2}" y="${padT}" width="${(i - t0) * bw}" height="4" fill="var(--test)"/>`; t0 = -1; }
+    }
+  }
+  // min/max band
+  if (o.band && d[o.band[0]] && d[o.band[1]]) {
+    const a = d[o.band[0]], b = d[o.band[1]];
+    let top = '', bot = '';
+    const segs = [];
+    let cur = [];
+    for (let i = 0; i < n; i++) { if (a[i] == null || b[i] == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(i); }
+    if (cur.length) segs.push(cur);
+    for (const sg of segs) {
+      top = sg.map((i) => `${xs(i).toFixed(1)},${ys(b[i]).toFixed(1)}`).join(' ');
+      bot = sg.slice().reverse().map((i) => `${xs(i).toFixed(1)},${ys(a[i]).toFixed(1)}`).join(' ');
+      g += `<polygon points="${top} ${bot}" fill="var(--acc)" opacity=".18"/>`;
+    }
   }
   for (const sr of series) {
     let p = '', pen = false;
     sr.v.forEach((v, i) => { if (v == null) { pen = false; return; } p += (pen ? 'L' : 'M') + xs(i).toFixed(1) + ' ' + ys(v).toFixed(1); pen = true; });
     g += `<path d="${p}" fill="none" stroke="${sr.c}" stroke-width="${sr.w || 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }
+  // door openings as ticks along the bottom
+  if (o.doors && d.doors) d.doors.forEach((c, i) => { if (c > 0) g += `<rect x="${xs(i) - 1}" y="${padT + ih - 10}" width="2.5" height="10" fill="var(--defrost)"/>`; });
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML = g;
 }
@@ -345,15 +475,21 @@ let sparkData = null, histData = null;
 async function loadSpark() { try { sparkData = await API.history(6); drawSpark(); } catch (e) {} }
 function drawSpark() { if (!S || !sparkData) return; chart($('spark'), sparkData, { series: [{ k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], extra: [S.sp - S.diff / 2, S.sp + S.diff / 2] }); }
 async function loadHist() { try { histData = await API.history(histH); drawHist(); } catch (e) {} }
+const TIER_NOTE = { sec: 'Every second (kept in memory for the last hour)', min: 'Minute averages', '10m': '10-minute averages, shaded band shows min to max', hour: 'Hourly averages, shaded band shows min to max', day: 'Daily averages, shaded band shows min to max' };
 function drawHist() {
   if (!histData || !S) return;
-  chart($('histT'), histData, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2] });
-  chart($('histA'), histData, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1 });
+  const coarse = !['sec', 'min'].includes(histData.tier);
+  $('tierNote').textContent = TIER_NOTE[histData.tier] || '';
+  chart($('histT'), histData, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], band: coarse ? ['cab_min', 'cab_max'] : null, coarse, doors: true });
+  const dv = histData.duty.filter((v) => v != null);
+  $('dutyNote').textContent = dv.length ? 'avg ' + Math.round(dv.reduce((a, b) => a + b, 0) / dv.length) + '%' : '';
+  chart($('histD'), histData, { series: [{ k: 'duty', c: 'var(--cool)', w: 1.8 }], min: 0, max: 100, minSpan: 10, coarse: true, unit: '%' });
+  chart($('histA'), histData, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, coarse });
   const b = S.bl;
   $('blState').textContent = b.ready ? 'ready' : `learning ${b.n}/20`;
   $('blKv').innerHTML = [['Compressor on', b.on ? b.on.toFixed(0) + ' min' : '--'], ['Compressor off', b.off ? b.off.toFixed(0) + ' min' : '--'], ['Defrost heater time', b.heat ? b.heat.toFixed(0) + ' min' : '--'], ['Cycles learned', b.n]].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
-const ro = new ResizeObserver(() => { drawSpark(); drawHist(); });
+const ro = new ResizeObserver(() => { drawSpark(); drawHist(); if (bbOpen) drawBB(); });
 ro.observe($('spark')); ro.observe($('histT'));
 
 // ---------------------------------------------------------------- log
@@ -372,7 +508,7 @@ const SCHEMA = [
   ] },
   { g: 'Defrost', items: [
     ['defrost_interval_h', 'Defrost every', 'num', 'h of run', 0.5, 'Counted in compressor run time, like the stock board.'],
-    ['defrost_end_f', 'End when coil reaches', 'num', '°F', 1],
+    ['defrost_end_f', 'End when evap reaches', 'num', '°F', 1],
     ['defrost_max_min', 'Longest defrost', 'num', 'min', 1],
     ['drip_min', 'Drain time after', 'num', 'min', 1],
   ] },
@@ -386,7 +522,15 @@ const SCHEMA = [
     ['hc_url', 'Heartbeat URL', 'text', null, null, 'From healthchecks.io. You get alerted if the freezer stops checking in (power loss, crash, WiFi down).'],
   ], buttons: [['ntfy_test', 'Send test alert']] },
   { g: 'Display', items: [['bright', 'Brightness', 'range', '%'], ['night_dim', 'Dim at night (11pm to 6am)', 'bool']] },
-  { g: 'Sensors', items: [['backup_sensor', 'Backup sensor (DS18B20) installed', 'bool'], ['current_sensor', 'Current sensor installed', 'bool']], cal: true },
+  { g: 'Sensors installed', note: 'Uncheck anything not fitted. It stops fault alerts for that sensor and the logic adapts (no evap sensor = defrost by time).', items: [
+    ['cab_sensor', 'Cabinet sensor (stock)', 'bool'], ['evap_sensor', 'Evap sensor (stock)', 'bool'],
+    ['backup_sensor', 'Backup sensor (DS18B20)', 'bool'], ['current_sensor', 'Current sensor (ACS712)', 'bool'],
+    ['door_sensor', 'Door sensor (hall)', 'bool'], ['v5_sensor', '5 V supply monitor', 'bool'],
+    ['door_alarm_min', 'Door-open alert after', 'num', 'min', 1],
+  ], cal: true },
+  { g: 'Baseline test', note: 'Runs the freezer on the learned pattern only (as if both temperature sensors died) while the real sensors watch. Ends early if the temperature drifts past the limits below or a real fault appears. The baseline doesn\'t learn during the test.', items: [
+    ['bltest_max_h', 'Length (0 = no limit)', 'num', 'h', 1], ['bltest_hi_f', 'End if warmer than target by', 'num', '°F', 1], ['bltest_lo_f', 'End if colder than target by', 'num', '°F', 1],
+  ], buttons: [['bltest_start', 'Start test'], ['bltest_stop', 'Stop test']] },
   { g: 'Relay test', test: true, items: [] },
   { g: 'Advanced', closed: true, note: 'Defaults follow the Whirlpool tech sheet. Change with care.', items: [
     ['min_off_s', 'Compressor rest before restart', 'num', 's', 10], ['min_on_s', 'Shortest compressor run', 'num', 's', 10],
@@ -397,7 +541,7 @@ const SCHEMA = [
     ['stall_a', 'Stall above', 'num', 'A', 0.1], ['stall_s', 'For', 'num', 's', 1],
     ['fallback_bias', 'Fallback runs colder by', 'num', '×', 0.05], ['div_r', 'Thermistor divider resistor', 'num', 'Ω', 100],
     ['sim_mode', 'Simulation mode (relays off; board restarts)', 'bool'], ['sim_speed', 'Simulation speed', 'num', '×', 1],
-  ] },
+  ], buttons: [['crash_test', 'Crash on purpose (tests the black box)']] },
 ];
 function fieldHTML([k, label, type, unit, step, help]) {
   const v = settingsCache[k];
@@ -424,9 +568,11 @@ function renderSettings() {
 }
 function calHTML() {
   return `<div class="f wide"><label>Calibrate</label><div class="h">Put a sensor in a cup of ice water, wait 3 minutes, then tap its button. For a second point, set its reading to what your thermometer shows right next to it.</div></div>
-  ${['cab', 'evap'].map((s) => `<div class="row" style="margin:8px 0"><button type="button" data-c="cal_ice" data-s="${s}">${s === 'cab' ? 'Cabinet' : 'Coil'} in ice water</button>
+  ${['cab', 'evap'].map((s) => `<div class="row" style="margin:8px 0"><button type="button" data-c="cal_ice" data-s="${s}">${s === 'cab' ? 'Cabinet' : 'Evap'} in ice water</button>
   <div style="display:flex;gap:6px;flex:1 1 200px"><input type="number" step="0.1" placeholder="°F" id="calv_${s}"><button type="button" data-c="cal_point" data-s="${s}" style="flex:none">Set</button></div>
-  <button type="button" data-c="cal_reset" data-s="${s}" class="warn" style="flex:0 1 auto">Reset</button></div>`).join('')}`;
+  <button type="button" data-c="cal_reset" data-s="${s}" class="warn" style="flex:0 1 auto">Reset</button></div>`).join('')}
+  <div class="f wide"><label>Door sensor</label><div class="h">Close the door and tap "Closed", then open it wide and tap "Open". The switch points go between the two, with a gap so it can't flicker.</div></div>
+  <div class="row" style="margin:8px 0"><button type="button" data-c="cal_door_closed">Door is closed now</button><button type="button" data-c="cal_door_open">Door is open now</button></div>`;
 }
 function testHTML() {
   return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. The compressor test waits out the 5-minute rest if it just ran.</p>
@@ -447,7 +593,7 @@ async function loadSettings() { try { settingsCache = await API.settings(); rend
 // ---------------------------------------------------------------- sim
 const FAULTS = [
   ['cab', 'Cabinet sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted'], [3, 'Reads 10°F high'], [4, 'Stuck']]],
-  ['evap', 'Coil sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted']]],
+  ['evap', 'Evap sensor', [[0, 'OK'], [1, 'Disconnected'], [2, 'Shorted']]],
   ['backup_present', 'Backup sensor', [[0, 'Not installed'], [1, 'Installed']]],
   ['backup', 'Backup sensor health', [[0, 'OK'], [1, 'Disconnected']]],
   ['current_dead', 'Current sensor', [[0, 'OK'], [1, 'Dead']]],
@@ -455,6 +601,9 @@ const FAULTS = [
   ['comp', 'Compressor', [[0, 'OK'], [1, 'Dead'], [2, 'Stalling']]],
   ['comp_relay_stuck', 'Compressor relay', [[0, 'OK'], [1, 'Welded on']]],
   ['heat_relay_stuck', 'Heater relay', [[0, 'OK'], [1, 'Welded on']]],
+  ['door_stuck_open', 'Door', [[0, 'Normal'], [1, 'Left open']]],
+  ['door_sensor', 'Door sensor', [[0, 'OK'], [1, 'Wire broken']]],
+  ['v5_sag', '5 V supply', [[0, 'OK'], [1, 'Sagging']]],
 ];
 $('faultGrid').innerHTML = FAULTS.map(([k, l, opts]) => `<div><label for="f_${k}">${l}</label><select id="f_${k}" data-f="${k}">${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>`).join('');
 $('faultGrid').addEventListener('change', (e) => { const k = e.target.dataset.f; if (k) cmd('sim_fault', { k, v: Number(e.target.value) }); });
@@ -480,13 +629,19 @@ function renderSim() {
 document.body.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-c]'); if (!b) return;
   const c = b.dataset.c, s = b.dataset.s;
-  if (c === 'sim_reset' && !confirmTwice(b)) return;
+  if ((c === 'sim_reset' || c === 'crash_test' || c === 'sim_crash' || c === 'bltest_stop') && !confirmTwice(b)) return;
+  if (c === 'bb_clear') { bbData = null; }
   if (c === 'cal_point') { const v = Number($('calv_' + s).value); if (!$('calv_' + s).value) return toast('Type the temperature first'); return cmd(c, { s, f: v }); }
   if (c === 'test_comp' || c === 'test_heat') return cmd(c, { s: 10 });
   if (c === 'sim_outage') return cmd(c, { v: 30 });
   cmd(c, s ? { s } : undefined);
 });
-function confirmTwice(b) { if (b.dataset.armed) { delete b.dataset.armed; b.textContent = 'Restart simulation'; return true; } b.dataset.armed = 1; b.textContent = 'Tap again to restart'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Restart simulation'; }, 3000); return false; }
+function confirmTwice(b) {
+  if (b.dataset.armed) { delete b.dataset.armed; b.textContent = b.dataset.label; return true; }
+  b.dataset.label = b.textContent; b.dataset.armed = 1; b.textContent = 'Tap again to confirm';
+  setTimeout(() => { if (b.dataset.armed) { delete b.dataset.armed; b.textContent = b.dataset.label; } }, 3000);
+  return false;
+}
 $('bDefrost').onclick = () => cmd('defrost');
 $('bEndDefrost').onclick = () => cmd('end_defrost');
 document.querySelector('nav.tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) show(b.dataset.v); });

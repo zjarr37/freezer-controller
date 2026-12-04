@@ -83,12 +83,16 @@ static String fmt1(double v) {
 
 void displayUpdate() {
   // Snapshot under the lock, draw outside it.
-  fc::State st; uint32_t st_s; fc::Source src; double t, evap, amps, defh; uint32_t mask;
+  fc::State st; uint32_t st_s; fc::Source src; double t, evap, amps, defh, test_h; uint32_t mask;
+  bool testing, doorOpen;
   {
     Lock l;
     st = ctl.state(); st_s = ctl.stateSeconds(); src = ctl.source();
-    t = src == fc::SRC_BACKUP ? live.bak : live.cab;
+    testing = ctl.baselineTest();
+    t = testing ? live.cab : src == fc::SRC_BACKUP ? live.bak : live.cab;
     evap = live.evap; amps = live.amps; defh = ctl.hoursToDefrost(); mask = ctl.alertMask();
+    test_h = ctl.testStats().elapsed_s / 3600.0;
+    doorOpen = ctl.s.door_sensor && live.door == 1;
   }
 
   // Brightness: set level, dim at night, full for a minute after a button press.
@@ -114,7 +118,7 @@ void displayUpdate() {
   uint16_t sc = stateColor(st);
   if (topKey != lastTop || sc != lastTopCol) {
     tft.fillRect(0, 0, 240, 44, C_BG);
-    tft.fillRoundRect(8, 8, 150, 30, 15, sc);
+    tft.fillRoundRect(8, 8, 172, 30, 15, sc);
     tft.setFont(&FreeSansBold12pt7b);
     tft.setTextColor(rgb(255, 255, 255));
     tft.setCursor(20, 31);
@@ -127,7 +131,7 @@ void displayUpdate() {
   }
 
   // Big temperature
-  String big = src == fc::SRC_BASELINE ? String("--") : fmt1(t);
+  String big = (src == fc::SRC_BASELINE && !testing) ? String("--") : fmt1(t);
   if (big != lastBig) {
     tft.fillRect(0, 48, 240, 100, C_BG);
     tft.setFont(&FreeSansBold24pt7b);
@@ -142,8 +146,8 @@ void displayUpdate() {
     lastBig = big;
   }
 
-  // Middle: coil + current
-  String mid = "Coil " + fmt1(evap) + "    " + (isnan(amps) ? String("--") : String(amps, 2)) + " A";
+  // Middle: evap + current
+  String mid = "Evap " + fmt1(evap) + "    " + (isnan(amps) ? String("--") : String(amps, 2)) + " A";
   if (mid != lastMid) {
     tft.fillRect(0, 152, 240, 40, C_BG);
     tft.setFont(&FreeSans12pt7b);
@@ -160,6 +164,15 @@ void displayUpdate() {
     for (int i = 0; i < fc::AL_COUNT; i++)
       if (mask & (1u << i)) { bot = fc::alertText((fc::Alert)i); break; }
     bc = rgb(200, 50, 50);
+  } else if (doorOpen) {
+    bot = "DOOR OPEN";
+    bc = rgb(232, 134, 42);
+  } else if (safeMode) {
+    bot = "SAFE MODE: network off";
+    bc = rgb(154, 92, 198);
+  } else if (testing) {
+    bot = "Baseline test " + String(test_h, 1) + "h";
+    bc = rgb(154, 92, 198);
   } else {
     bot = st == fc::ST_DEFROST ? String("Defrosting") : "Defrost in " + String(defh, 1) + "h";
     bot += STAGE >= 2 ? (wifiUp ? "   WiFi ok" : apMode ? "   Setup AP" : "   No WiFi") : "";
@@ -167,7 +180,7 @@ void displayUpdate() {
   if (bot != lastBot || bc != lastBotCol) {
     tft.fillRect(0, 198, 240, 42, bc);
     tft.setFont(&FreeSans9pt7b);
-    tft.setTextColor(mask ? rgb(255, 255, 255) : C_MUTED);
+    tft.setTextColor(bc != C_BG ? rgb(255, 255, 255) : C_MUTED);
     tft.setCursor(10, 224);
     tft.print(bot.substring(0, 30));
     lastBot = bot; lastBotCol = bc;

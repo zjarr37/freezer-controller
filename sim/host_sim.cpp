@@ -47,6 +47,8 @@ struct Stats {
   double max_frost = 0;
   int restarts = 0;
   std::vector<double> defrost_wall_min;
+  double test_end_h = -1;
+  int test_end_reason = 0;
 };
 
 struct Scenario {
@@ -114,11 +116,13 @@ static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, con
       in.evap_f = m.readEvap();
       in.backup_f = m.readBackup();
       in.amps = m.readAmps();
+      in.door = m.readDoor();
+      in.v5 = m.readV5();
       Outputs o = c.step(in);
       if (trace) {
-        fprintf(trace, "%llu,%.17g,%.17g,%.17g,%.17g,%d,%d,%d,%u\n", (unsigned long long)t,
-                in.cab_f, in.evap_f, in.backup_f, in.amps, o.comp, o.heater, (int)c.state(),
-                c.alertMask());
+        fprintf(trace, "%llu,%.17g,%.17g,%.17g,%.17g,%d,%.17g,%d,%d,%d,%u,%d\n", (unsigned long long)t,
+                in.cab_f, in.evap_f, in.backup_f, in.amps, (int)in.door, in.v5, o.comp, o.heater,
+                (int)c.state(), c.alertMask(), c.baselineTest() ? 1 : 0);
       }
       comp = o.comp;
       heat = o.heater;
@@ -150,6 +154,10 @@ static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, con
         if (!now_on && was_on) st.last_clear_h[i] = h;
       }
       prev_mask = mask;
+      if (st.test_end_h < 0 && c.testStats().end_reason != TE_NONE) {
+        st.test_end_h = h;
+        st.test_end_reason = c.testStats().end_reason;
+      }
       if (t % 600000 == 0) saved = c.persist();  // firmware saves every 10 min
     }
 
@@ -192,6 +200,9 @@ static void basics(const Stats& s, Result& r) {
 static Event fault(double h, const std::string& label, std::function<void(Faults&)> fn) {
   return {h, label, [fn](FreezerModel& m, Controller&, Run&) { fn(m.f); }};
 }
+static Event act(double h, const std::string& label, std::function<void(FreezerModel&, Controller&)> fn) {
+  return {h, label, [fn](FreezerModel& m, Controller& c, Run&) { fn(m, c); }};
+}
 
 int main(int argc, char** argv) {
   const char* only = argc > 1 ? argv[1] : nullptr;
@@ -209,7 +220,7 @@ int main(int argc, char** argv) {
       r.check(s.defrosts >= 3, "expected at least 3 defrosts in 3 days");
       r.check(s.timeouts == 0, "a defrost hit the time limit");
       r.check(s.max_frost < 1.6, "frost built up too far");
-      r.check(s.min_cab > -6 && s.max_cab < 12, "cabinet temp out of the expected band");
+      r.check(s.min_cab > -6 && s.max_cab < 14, "cabinet temp out of the expected band");  // a door opening during defrost can reach ~12°F
     }});
 
   scs.push_back({"hot_garage", "3 days at 95°F ambient", 72,
@@ -340,6 +351,94 @@ int main(int argc, char** argv) {
               "no alert as the coil iced over");
     }});
 
+  auto doorOn = [](FreezerModel&, Controller& c) { c.s.door_sensor = true; };
+
+  scs.push_back({"door_left_open", "Door sensor fitted; door left open for an hour on day 1", 30,
+    doorOn,
+    {fault(24, "door left open", [](Faults& f) { f.door_stuck_open = true; }),
+     fault(25, "door closed", [](Faults& f) { f.door_stuck_open = false; })}, 24,
+    [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
+      basics(s, r);
+      double a = firstAlert(s, "DOOR_OPEN");
+      r.check(a > 24.08 && a < 24.1, "door alert not raised at ~5 min");
+      r.check(!c.alert(AL_DOOR_OPEN), "door alert didn't clear after closing");
+      r.check(c.doorOpens() >= 7, "door openings not counted");
+    }});
+
+  scs.push_back({"door_sensor_fault", "Door sensor wire breaks on day 1", 30, doorOn,
+    {fault(24, "door sensor fault", [](Faults& f) { f.door_sensor = SF_OPEN; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(ever(s, "SENSOR_DOOR"), "door sensor fault alert missing");
+      noSpuriousAlerts(s, r, {"SENSOR_DOOR"});
+    }});
+
+  scs.push_back({"fallback_door", "On fallback, door left open 15 min", 24 * 8 + 6, doorOn,
+    {fault(24 * 8, "cabinet sensor open", [](Faults& f) { f.cab = SF_OPEN; }),
+     fault(24 * 8 + 2, "door left open", [](Faults& f) { f.door_stuck_open = true; }),
+     fault(24 * 8 + 2.25, "door closed", [](Faults& f) { f.door_stuck_open = false; })}, 24 * 8,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(s.max_cab_after < 14, "fallback didn't recover from the door opening");
+    }});
+
+  scs.push_back({"evap_not_fitted", "Evap sensor unchecked (not installed)", 72,
+    [](FreezerModel& m, Controller& c) { c.s.evap_sensor = false; m.f.evap = SF_OPEN; }, {}, 0,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      noSpuriousAlerts(s, r, {});
+      r.check(s.defrosts >= 3 && s.max_frost < 1.6, "time-based defrost not keeping up");
+    }});
+
+  scs.push_back({"supply_sag", "5 V monitor fitted; supply sags on day 1", 26,
+    [](FreezerModel&, Controller& c) { c.s.v5_sensor = true; },
+    {fault(24, "5 V sag", [](Faults& f) { f.v5_sag = true; })}, 24,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      double a = firstAlert(s, "SUPPLY_LOW");
+      r.check(a > 24 && a < 24.01, "supply alert not raised within 30 s");
+      noSpuriousAlerts(s, r, {"SUPPLY_LOW"});
+    }});
+
+  scs.push_back({"baseline_test_week", "Learn 7 days, then a 7-day baseline test (no limit)", 24 * 14,
+    [](FreezerModel&, Controller& c) { c.s.bltest_max_h = 0; },
+    {act(24 * 7, "start baseline test", [](FreezerModel&, Controller& c) { c.cmdBaselineTest(true); })}, 24 * 7,
+    [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
+      basics(s, r);
+      const TestStats& t = c.testStats();
+      r.check(t.active, "test ended early");
+      r.check(t.elapsed_s > 6.9 * 86400, "test didn't run the full week");
+      r.check(t.defrosts >= 7, "test ran too few defrosts");
+      double avg = t.t_sum / t.t_time;
+      r.check(avg > -6 && avg < 2, "test average temp off");
+      r.check(t.out_band_s / t.elapsed_s < 0.5, "test spent too long outside the band");  // fallback runs colder by design
+      r.check(s.max_frost < 1.8, "frost built up during test");
+      noSpuriousAlerts(s, r, {});
+      printf("    test: avg %.1f°F, %.1f..%.1f, out of band %.0f%%, duty %.0f%% vs baseline %.0f%%, %u defrosts, evap peak avg %.0f°F\n",
+             avg, t.t_min, t.t_max, 100 * t.out_band_s / t.elapsed_s, 100 * t.comp_on_s / t.elapsed_s,
+             100 * t.base_duty, t.defrosts, t.def_peak_sum / (t.defrosts ? t.defrosts : 1));
+    }});
+
+  scs.push_back({"baseline_test_bailout", "Baseline test, then the room heats to 110°F", 24 * 3,
+    noop,
+    {act(36, "start baseline test", [](FreezerModel&, Controller& c) { c.cmdBaselineTest(true); }),
+     act(40, "room to 110°F", [](FreezerModel& m, Controller&) { m.p.ambient_f = 110; })}, 36,
+    [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(!c.baselineTest(), "test still running");
+      r.check(s.test_end_reason == TE_WARM || s.test_end_reason == TE_FAULT, "test didn't bail out on temperature");
+      r.check(s.test_end_h > 40 && s.test_end_h < 46, "bail-out too slow");
+    }});
+
+  scs.push_back({"baseline_test_limit", "Baseline test with a 6 h limit", 48,
+    [](FreezerModel&, Controller& c) { c.s.bltest_max_h = 6; },
+    {act(30, "start baseline test", [](FreezerModel&, Controller& c) { c.cmdBaselineTest(true); })}, 30,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(s.test_end_reason == TE_LIMIT, "test didn't end on its time limit");
+      r.check(s.test_end_h > 35.9 && s.test_end_h < 36.1, "time limit off");
+      noSpuriousAlerts(s, r, {});
+    }});
+
   int failed = 0;
   for (auto& sc : scs) {
     if (only && sc.name != only && strcmp(only, "trace")) continue;
@@ -355,7 +454,9 @@ int main(int argc, char** argv) {
       double start_h = -1;
       for (uint64_t t = 0; t < 48ull * 3600000; t += 1000) {
         m0.step(1, comp, heat);
-        Inputs in{t, m0.readCab(), m0.readEvap(), m0.readBackup(), m0.readAmps()};
+        Inputs in;
+        in.now_ms = t; in.cab_f = m0.readCab(); in.evap_f = m0.readEvap();
+        in.backup_f = m0.readBackup(); in.amps = m0.readAmps(); in.door = m0.readDoor(); in.v5 = m0.readV5();
         Outputs o = c0.step(in);
         comp = o.comp; heat = o.heater;
         if (t > 20ull * 3600000 && c0.state() == ST_DEFROST) { start_h = t / 3600000.0; break; }
@@ -373,6 +474,12 @@ int main(int argc, char** argv) {
       tr = fopen("out/trace_stall.csv", "w");
     } else if (only && !strcmp(only, "trace") && sc.name == "cab_sensor_fail") {
       tr = fopen("out/trace_cabfail.csv", "w");
+    } else if (only && !strcmp(only, "trace") && sc.name == "door_left_open") {
+      tr = fopen("out/trace_door.csv", "w");
+    } else if (only && !strcmp(only, "trace") && sc.name == "baseline_test_bailout") {
+      tr = fopen("out/trace_bltest.csv", "w");
+    } else if (only && !strcmp(only, "trace") && sc.name == "supply_sag") {
+      tr = fopen("out/trace_v5.csv", "w");
     } else if (only && !strcmp(only, "trace")) {
       continue;
     }

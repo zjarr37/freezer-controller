@@ -43,6 +43,9 @@ enum Alert : uint8_t {
   AL_COMP_STUCK,         // compressor appears on when it should be off
   AL_COMP_STALL,         // compressor repeatedly stalling on start
   AL_CURRENT_SENSOR,     // current sensor enabled but reading nonsense
+  AL_DOOR_OPEN,          // door open longer than the alarm time
+  AL_SENSOR_DOOR,        // door sensor enabled but reading nonsense
+  AL_SUPPLY_LOW,         // 5 V supply sagging
   AL_COUNT
 };
 
@@ -69,9 +72,21 @@ struct Settings {
   uint32_t warm_alarm_min = 45;
   double long_run_h = 6.0;
 
-  // Sensors present
-  bool backup_sensor = false;   // DS18B20 installed
-  bool current_sensor = true;   // ACS712 installed
+  // Sensors installed (unchecked = not fitted: no fault alerts, logic adapts)
+  bool cab_sensor = true;       // stock cabinet thermistor
+  bool evap_sensor = true;      // stock evap thermistor (off = defrost by time)
+  bool backup_sensor = false;   // DS18B20
+  bool current_sensor = true;   // ACS712
+  bool door_sensor = false;     // 49E hall sensor
+  bool v5_sensor = false;       // 5 V rail divider
+
+  uint32_t door_alarm_min = 5;  // door open this long = alert
+  double v5_low_v = 4.6;        // 5 V rail below this = alert
+
+  // Baseline test (run the fallback pattern on purpose, while monitoring)
+  double bltest_max_h = 24;     // 0 = no limit
+  double bltest_hi_f = 8;       // end test if this far above target...
+  double bltest_lo_f = 10;      // ...or this far below
 
   // Current thresholds (amps, RMS)
   double comp_min_a = 0.4;      // compressor running should draw at least this
@@ -92,6 +107,23 @@ struct Baseline {
   bool ready() const { return cycles >= 20; }
 };
 
+enum TestEnd : uint8_t { TE_NONE = 0, TE_USER, TE_LIMIT, TE_WARM, TE_COLD, TE_FAULT, TE_SENSOR };
+
+// Baseline test bookkeeping. Survives reboots so a weeks-long test isn't lost
+// to a power blip.
+struct TestStats {
+  bool active = false;
+  uint8_t end_reason = TE_NONE;
+  uint8_t end_alert = 0;        // which alert ended it (TE_FAULT)
+  double elapsed_s = 0, limit_s = 0;
+  double t_sum = 0, t_time = 0, t_min = 1e9, t_max = -1e9;  // cabinet temp
+  double out_band_s = 0;        // time outside target band (+/- 1°F margin)
+  double comp_on_s = 0;         // compressor run time during the test
+  uint32_t defrosts = 0;
+  double def_peak_sum = 0, def_peak_min = 1e9, cur_peak = -1e9;  // evap peak per defrost
+  double base_duty = 0;         // baseline duty when the test started
+};
+
 // The firmware saves this every few minutes and hands it back after a reboot,
 // so a crash or power blip doesn't reset the defrost countdown (the stock
 // board's problem) or forget the baseline.
@@ -99,6 +131,7 @@ struct Persist {
   double run_since_defrost_s = 0;   // compressor run time since last defrost
   double wall_since_defrost_s = 0;  // elapsed time since last defrost
   Baseline bl;
+  TestStats test;
 };
 
 struct Inputs {
@@ -107,6 +140,8 @@ struct Inputs {
   double evap_f = NAN;
   double backup_f = NAN;
   double amps = NAN;
+  int8_t door = -1;   // 1 open, 0 closed, -1 unknown/uncalibrated, -2 sensor fault
+  double v5 = NAN;    // 5 V rail, volts
 };
 
 struct Outputs {
@@ -131,12 +166,19 @@ class Controller {
   bool cmdEndDefrost();          // cut a defrost short
   bool cmdTest(bool comp, bool heater, uint32_t seconds);  // bench test
   void cmdEndTest();
+  bool cmdBaselineTest(bool on);  // start/stop the baseline test
+  void clearTestResult() { if (!p_.test.active) p_.test = TestStats(); }
 
   // Status
   State state() const { return state_; }
   uint32_t stateSeconds() const { return (uint32_t)((now_ - state_since_) / 1000); }
   Source source() const { return src_; }
   double controlTemp() const { return ctrl_t_; }
+  double monitorTemp() const { return mon_t_; }   // real cabinet temp, even in test/fallback
+  bool baselineTest() const { return p_.test.active; }
+  const TestStats& testStats() const { return p_.test; }
+  uint32_t doorOpens() const { return door_opens_; }   // running count of openings
+  int8_t door() const { return door_; }
   bool alert(Alert a) const { return alerts_[a]; }
   uint32_t alertMask() const;
   Outputs outputs() const { return out_; }
@@ -157,6 +199,9 @@ class Controller {
   void recordOnTime(double s);
   void recordOffTime(double s);
   void recordHeatTime(double s);
+  void updateDoorSupply(const Inputs& in, double dt);
+  void updateTest(double dt);
+  void endTest(uint8_t reason, uint8_t alert = 0);
 
   Persist p_;
   State state_ = ST_STARTUP;
@@ -174,6 +219,14 @@ class Controller {
   double bak_bad_s_ = 0, bak_good_s_ = 0, mismatch_s_ = 0;
   Source src_ = SRC_CAB;
   bool demand_ = false;
+  double mon_t_ = NAN;
+
+  // Door / supply
+  int8_t door_ = -1;
+  uint32_t door_opens_ = 0;
+  double door_open_s_ = 0, door_bad_s_ = 0, idle_door_s_ = 0;
+  double v5_low_s_ = 0, v5_ok_s_ = 0;
+  double bt_warm_s_ = 0, bt_cold_s_ = 0;
 
   // Defrost
   bool force_defrost_ = false, end_defrost_ = false;

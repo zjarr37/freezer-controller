@@ -10,15 +10,16 @@
   const SRC_NAMES = ['cab', 'backup', 'baseline'];
   const ALERT_CODES = ['SENSOR_CAB', 'SENSOR_EVAP', 'SENSOR_BACKUP', 'SENSOR_MISMATCH', 'FALLBACK',
     'WARM', 'NOT_COOLING', 'LONG_RUN', 'DEFROST_TIMEOUT', 'HEATER_NO_CURRENT', 'HEATER_STUCK',
-    'COMP_NO_CURRENT', 'COMP_STUCK', 'COMP_STALL', 'CURRENT_SENSOR'];
-  const ALERT_TEXT = ['Cabinet sensor fault', 'Evaporator sensor fault', 'Backup sensor not reading',
+    'COMP_NO_CURRENT', 'COMP_STUCK', 'COMP_STALL', 'CURRENT_SENSOR', 'DOOR_OPEN', 'SENSOR_DOOR', 'SUPPLY_LOW'];
+  const ALERT_TEXT = ['Cabinet sensor fault', 'Evap sensor fault', 'Backup sensor not reading',
     'Cabinet and backup sensors disagree', 'Running on baseline pattern (no temp sensor)',
     'Freezer too warm', 'Compressor running but not cooling', 'Compressor running nonstop',
     'Defrost keeps hitting time limit', 'Heater on but drawing no current',
     'Heater on when it should be off', 'Compressor on but drawing no current',
-    'Compressor on when it should be off', 'Compressor stalling on start', 'Current sensor not reading'];
+    'Compressor on when it should be off', 'Compressor stalling on start', 'Current sensor not reading',
+    'Door left open', 'Door sensor fault', '5 V supply low'];
   const CRITICAL = new Set(['WARM', 'NOT_COOLING', 'FALLBACK', 'HEATER_STUCK', 'COMP_STALL',
-    'COMP_NO_CURRENT', 'COMP_STUCK']);
+    'COMP_NO_CURRENT', 'COMP_STUCK', 'DOOR_OPEN']);
   const AL = {}; ALERT_CODES.forEach((c, i) => { AL[c] = i; });
   const AL_COUNT = ALERT_CODES.length;
 
@@ -28,14 +29,22 @@
       defrost_interval_h: 8.0, defrost_max_gap_h: 48.0, defrost_end_f: 50.0, defrost_max_min: 55,
       defrost_cont_min: 5, pulse_on_s: 120, pulse_off_s: 180, drip_min: 5,
       warm_alarm_f: 15.0, warm_alarm_min: 45, long_run_h: 6.0,
-      backup_sensor: false, current_sensor: true,
+      cab_sensor: true, evap_sensor: true, backup_sensor: false, current_sensor: true,
+      door_sensor: false, v5_sensor: false, door_alarm_min: 5, v5_low_v: 4.6,
+      bltest_max_h: 24, bltest_hi_f: 8, bltest_lo_f: 10,
       comp_min_a: 0.4, comp_max_a: 2.2, heater_min_a: 1.8, off_max_a: 0.8, stall_a: 4.5, stall_s: 4,
       fallback_bias: 1.15,
     };
   }
   function newBaseline() { return { on_s: 0, off_s: 0, heat_s: 0, cycles: 0, defrosts: 0 }; }
   const blReady = (b) => b.cycles >= 20;
-  function newPersist() { return { run_since_defrost_s: 0, wall_since_defrost_s: 0, bl: newBaseline() }; }
+  const TE = { NONE: 0, USER: 1, LIMIT: 2, WARM: 3, COLD: 4, FAULT: 5, SENSOR: 6 };
+  function newTest() {
+    return { active: false, end_reason: 0, end_alert: 0, elapsed_s: 0, limit_s: 0, t_sum: 0, t_time: 0,
+      t_min: 1e9, t_max: -1e9, out_band_s: 0, comp_on_s: 0, defrosts: 0, def_peak_sum: 0, def_peak_min: 1e9,
+      cur_peak: -1e9, base_duty: 0 };
+  }
+  function newPersist() { return { run_since_defrost_s: 0, wall_since_defrost_s: 0, bl: newBaseline(), test: newTest() }; }
   const clone = (o) => JSON.parse(JSON.stringify(o));
   const fin = (v) => typeof v === 'number' && isFinite(v);
   const clampd = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
@@ -53,7 +62,9 @@
       this.cab_ok = false; this.evap_ok = false; this.bak_ok = false;
       this.cab_bad_s = 0; this.cab_good_s = 0; this.evap_bad_s = 0; this.evap_good_s = 0;
       this.bak_bad_s = 0; this.bak_good_s = 0; this.mismatch_s = 0;
-      this.src = SRC.CAB; this.demand = false;
+      this.src = SRC.CAB; this.demand = false; this.mon_t = NaN;
+      this.door_ = -1; this.door_opens = 0; this.door_open_s = 0; this.door_bad_s = 0; this.idle_door_s = 0;
+      this.v5_low_s = 0; this.v5_ok_s = 0; this.bt_warm_s = 0; this.bt_cold_s = 0;
       this.force_defrost = false; this.end_defrost = false; this.heat_on_s = 0; this.timeouts = 0;
       this.heat_on_since = 0; this.heat_off_since = 0; this.heat_ = false;
       this.comp_low_s = 0; this.heat_low_s = 0; this.heat_stuck_s = 0; this.comp_stuck_s = 0;
@@ -67,6 +78,7 @@
     begin(now_ms, restore) {
       const s = this.s; this._reset(); this.s = s;
       this.p = restore ? clone(restore) : newPersist();
+      if (!this.p.test) this.p.test = newTest();
       this.now = this.last = this.state_since = now_ms;
       this.comp_off_since = this.heat_off_since = now_ms;
       this.comp_on_since = this.heat_on_since = now_ms;
@@ -78,6 +90,7 @@
       this.state_ = st; this.state_since = this.now;
       if (st === ST.DEFROST) this.heat_on_s = 0;
       if (st === ST.COOL) { this.run_mark = false; this.nc_checked = false; this.run_start_t = NaN; }
+      if (st === ST.IDLE) this.idle_door_s = 0;
     }
     stateSeconds() { return idiv(this.now - this.state_since, 1000); }
     alertMask() { let m = 0; for (let i = 0; i < AL_COUNT; i++) if (this.alerts[i]) m |= (1 << i); return m >>> 0; }
@@ -115,19 +128,23 @@
 
     updateSensors(inp, dt) {
       const s = this.s, A = this.alerts;
-      const c = fin(inp.cab_f) && inp.cab_f >= -40 && inp.cab_f <= 90;
-      if (c) { this.cab_ = inp.cab_f; this.cab_good_s += dt; this.cab_bad_s = 0; } else { this.cab_bad_s += dt; this.cab_good_s = 0; }
-      if (this.cab_ok && this.cab_bad_s >= 10) this.cab_ok = false;
-      if (!this.cab_ok && this.cab_good_s >= 30) this.cab_ok = true;
-      if (this.cab_bad_s >= 10) A[AL.SENSOR_CAB] = true;
-      if (this.cab_ok) A[AL.SENSOR_CAB] = false;
+      if (s.cab_sensor) {
+        const c = fin(inp.cab_f) && inp.cab_f >= -40 && inp.cab_f <= 90;
+        if (c) { this.cab_ = inp.cab_f; this.cab_good_s += dt; this.cab_bad_s = 0; } else { this.cab_bad_s += dt; this.cab_good_s = 0; }
+        if (this.cab_ok && this.cab_bad_s >= 10) this.cab_ok = false;
+        if (!this.cab_ok && this.cab_good_s >= 30) this.cab_ok = true;
+        if (this.cab_bad_s >= 10) A[AL.SENSOR_CAB] = true;
+        if (this.cab_ok) A[AL.SENSOR_CAB] = false;
+      } else { this.cab_ok = false; this.cab_bad_s = this.cab_good_s = 0; A[AL.SENSOR_CAB] = false; }
 
-      const e = fin(inp.evap_f) && inp.evap_f >= -50 && inp.evap_f <= 110;
-      if (e) { this.evap_ = inp.evap_f; this.evap_good_s += dt; this.evap_bad_s = 0; } else { this.evap_bad_s += dt; this.evap_good_s = 0; }
-      if (this.evap_ok && this.evap_bad_s >= 10) this.evap_ok = false;
-      if (!this.evap_ok && this.evap_good_s >= 30) this.evap_ok = true;
-      if (this.evap_bad_s >= 10) A[AL.SENSOR_EVAP] = true;
-      if (this.evap_ok) A[AL.SENSOR_EVAP] = false;
+      if (s.evap_sensor) {
+        const e = fin(inp.evap_f) && inp.evap_f >= -50 && inp.evap_f <= 110;
+        if (e) { this.evap_ = inp.evap_f; this.evap_good_s += dt; this.evap_bad_s = 0; } else { this.evap_bad_s += dt; this.evap_good_s = 0; }
+        if (this.evap_ok && this.evap_bad_s >= 10) this.evap_ok = false;
+        if (!this.evap_ok && this.evap_good_s >= 30) this.evap_ok = true;
+        if (this.evap_bad_s >= 10) A[AL.SENSOR_EVAP] = true;
+        if (this.evap_ok) A[AL.SENSOR_EVAP] = false;
+      } else { this.evap_ok = false; this.evap_bad_s = this.evap_good_s = 0; A[AL.SENSOR_EVAP] = false; }
 
       if (s.backup_sensor) {
         const b = fin(inp.backup_f) && inp.backup_f >= -40 && inp.backup_f <= 90;
@@ -193,19 +210,19 @@
 
     updateTempAlarms(dt) {
       const s = this.s, A = this.alerts;
-      const have_t = this.src !== SRC.BASELINE && fin(this.ctrl_t);
+      const have_t = fin(this.mon_t);
       const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
       if (have_t) {
-        if (this.ctrl_t > s.warm_alarm_f && this.state_ !== ST.DEFROST && this.state_ !== ST.DRIP) this.warm_s += dt;
-        else if (this.ctrl_t < s.warm_alarm_f - 3) { this.warm_s = 0; A[AL.WARM] = false; }
+        if (this.mon_t > s.warm_alarm_f && this.state_ !== ST.DEFROST && this.state_ !== ST.DRIP) this.warm_s += dt;
+        else if (this.mon_t < s.warm_alarm_f - 3) { this.warm_s = 0; A[AL.WARM] = false; }
         if (this.warm_s >= s.warm_alarm_min * 60.0) A[AL.WARM] = true;
       }
       if (this.state_ === ST.COOL && have_t) {
         const on = (this.now - this.comp_on_since) / 1000.0;
-        if (!this.run_mark && on >= 600) { this.run_mark = true; this.run_start_t = this.ctrl_t; }
+        if (!this.run_mark && on >= 600) { this.run_mark = true; this.run_start_t = this.mon_t; }
         if (this.run_mark && !this.nc_checked && on >= 1800) {
           this.nc_checked = true;
-          if (this.ctrl_t > this.run_start_t - 0.5 && this.ctrl_t > hi) A[AL.NOT_COOLING] = true;
+          if (this.mon_t > this.run_start_t - 0.5 && this.mon_t > hi) A[AL.NOT_COOLING] = true;
         }
         A[AL.LONG_RUN] = A[AL.LONG_RUN] || on >= s.long_run_h * 3600.0;
       }
@@ -214,12 +231,85 @@
       this.evap_hot_s = clampd(this.evap_hot_s + (eh ? dt : -dt), 0, 1200);
       if (this.evap_hot_s >= 600) this.heat_stuck_t = true;
       if (this.evap_hot_s <= 0) this.heat_stuck_t = false;
-      const ci = have_t && this.state_ === ST.IDLE && this.stateSeconds() >= 1800 && this.ctrl_t < lo - 8;
+      const ci = have_t && this.state_ === ST.IDLE && this.stateSeconds() >= 1800 && this.mon_t < lo - 8;
       this.cold_idle_s = clampd(this.cold_idle_s + (ci ? dt : -dt), 0, 1200);
       if (this.cold_idle_s >= 600) this.comp_stuck_t = true;
       if (this.cold_idle_s <= 0) this.comp_stuck_t = false;
       A[AL.HEATER_STUCK] = this.heat_stuck_i || this.heat_stuck_t;
       A[AL.COMP_STUCK] = this.comp_stuck_i || this.comp_stuck_t;
+    }
+
+    updateDoorSupply(inp, dt) {
+      const s = this.s, A = this.alerts;
+      const door = inp.door == null ? -1 : inp.door;
+      if (s.door_sensor) {
+        const prev = this.door_;
+        this.door_ = door;
+        if (this.door_ === 1 && prev === 0) this.door_opens++;
+        this.door_bad_s = (this.door_ === -2) ? this.door_bad_s + dt : 0;
+        if (this.door_bad_s >= 10) A[AL.SENSOR_DOOR] = true;
+        if (this.door_ !== -2) A[AL.SENSOR_DOOR] = false;
+        const open = this.door_ === 1;
+        this.door_open_s = open ? this.door_open_s + dt : 0;
+        if (open && this.state_ === ST.IDLE) this.idle_door_s += dt;
+        if (this.door_open_s >= s.door_alarm_min * 60.0) A[AL.DOOR_OPEN] = true;
+        if (!open) A[AL.DOOR_OPEN] = false;
+      } else {
+        this.door_ = -1; this.door_open_s = this.door_bad_s = this.idle_door_s = 0;
+        A[AL.DOOR_OPEN] = A[AL.SENSOR_DOOR] = false;
+      }
+      if (s.v5_sensor && fin(inp.v5)) {
+        if (inp.v5 < s.v5_low_v) { this.v5_low_s += dt; this.v5_ok_s = 0; }
+        else if (inp.v5 > s.v5_low_v + 0.15) { this.v5_ok_s += dt; this.v5_low_s = 0; }
+        if (this.v5_low_s >= 10) A[AL.SUPPLY_LOW] = true;
+        if (this.v5_ok_s >= 30) A[AL.SUPPLY_LOW] = false;
+      } else { this.v5_low_s = this.v5_ok_s = 0; A[AL.SUPPLY_LOW] = false; }
+    }
+    updateTest(dt) {
+      const s = this.s, t = this.p.test, A = this.alerts;
+      if (!t.active) return;
+      const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
+      t.elapsed_s += dt;
+      if (this.cab_ok) {
+        t.t_sum += this.cab_ * dt; t.t_time += dt;
+        if (this.cab_ < t.t_min) t.t_min = this.cab_;
+        if (this.cab_ > t.t_max) t.t_max = this.cab_;
+        if (this.cab_ > hi + 1 || this.cab_ < lo - 1) t.out_band_s += dt;
+      }
+      if (this.out_.comp) t.comp_on_s += dt;
+      if (this.state_ === ST.DEFROST && this.evap_ok && this.evap_ > t.cur_peak) t.cur_peak = this.evap_;
+      if (A[AL.SENSOR_CAB]) { this.endTest(TE.SENSOR); return; }
+      const defr = this.state_ === ST.DEFROST || this.state_ === ST.DRIP;
+      this.bt_warm_s = (this.cab_ok && !defr && this.cab_ > s.setpoint_f + s.bltest_hi_f) ? this.bt_warm_s + dt : 0;
+      this.bt_cold_s = (this.cab_ok && this.cab_ < s.setpoint_f - s.bltest_lo_f) ? this.bt_cold_s + dt : 0;
+      if (this.bt_warm_s >= 600) { this.endTest(TE.WARM); return; }
+      if (this.bt_cold_s >= 600) { this.endTest(TE.COLD); return; }
+      for (const a of [AL.WARM, AL.COMP_STUCK, AL.HEATER_STUCK, AL.COMP_STALL, AL.HEATER_NO_CURRENT, AL.COMP_NO_CURRENT, AL.NOT_COOLING]) {
+        if (A[a]) { this.endTest(TE.FAULT, a); return; }
+      }
+      if (t.limit_s > 0 && t.elapsed_s >= t.limit_s) this.endTest(TE.LIMIT);
+    }
+    endTest(reason, alert = 0) {
+      const t = this.p.test; t.active = false; t.end_reason = reason; t.end_alert = alert;
+      this.bt_warm_s = this.bt_cold_s = 0;
+    }
+    cmdBaselineTest(on) {
+      const p = this.p;
+      if (!on) {
+        if (!p.test.active) { this.refusal = 'no test running'; return false; }
+        this.endTest(TE.USER); return true;
+      }
+      if (p.test.active) { this.refusal = 'test already running'; return false; }
+      if (!blReady(p.bl)) { this.refusal = 'baseline still learning'; return false; }
+      if (!this.cab_ok) { this.refusal = 'needs the cabinet sensor to watch the test'; return false; }
+      if (this.state_ === ST.STARTUP || this.state_ === ST.TEST) { this.refusal = 'busy, try again in a minute'; return false; }
+      const t = newTest();
+      t.active = true;
+      t.limit_s = this.s.bltest_max_h > 0 ? this.s.bltest_max_h * 3600.0 : 0;
+      const cyc = p.bl.on_s + p.bl.off_s;
+      t.base_duty = cyc > 0 ? p.bl.on_s / cyc : 0;
+      p.test = t; this.bt_warm_s = this.bt_cold_s = 0;
+      return true;
     }
 
     step(inp) {
@@ -230,16 +320,22 @@
       this.last = this.now;
       p.wall_since_defrost_s += dt;
       this.updateSensors(inp, dt);
-      if (this.cab_ok) { this.src = SRC.CAB; this.ctrl_t = this.cab_; }
+      this.mon_t = this.cab_ok ? this.cab_ : (s.backup_sensor && this.bak_ok ? this.bak_ : NaN);
+      const testing = p.test.active;
+      if (testing) { this.src = SRC.BASELINE; this.ctrl_t = NaN; }
+      else if (this.cab_ok) { this.src = SRC.CAB; this.ctrl_t = this.cab_; }
       else if (s.backup_sensor && this.bak_ok) { this.src = SRC.BACKUP; this.ctrl_t = this.bak_; }
       else { this.src = SRC.BASELINE; this.ctrl_t = NaN; }
-      A[AL.FALLBACK] = (this.src === SRC.BASELINE) && this.state_ !== ST.STARTUP;
+      A[AL.FALLBACK] = (this.src === SRC.BASELINE) && this.state_ !== ST.STARTUP && !testing;
+      const use_evap = this.evap_ok && !testing;
       const hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
       if (this.src !== SRC.BASELINE) {
         if (this.ctrl_t >= hi) this.demand = true; else if (this.ctrl_t <= lo) this.demand = false;
       }
       this.updateCurrent(inp, dt);
+      this.updateDoorSupply(inp, dt);
       this.updateTempAlarms(dt);
+      this.updateTest(dt);
 
       const ss = this.stateSeconds();
       const fb_on = (blReady(p.bl) ? p.bl.on_s : 1200.0) * s.fallback_bias;
@@ -254,7 +350,7 @@
         case ST.IDLE: {
           if (this.force_defrost || this.defrostDue()) { this.count_next_off = false; this.enter(ST.DEFROST); break; }
           const off = (this.now - this.comp_off_since) / 1000.0;
-          const want = (this.src !== SRC.BASELINE) ? this.demand : (off >= fb_off);
+          const want = (this.src !== SRC.BASELINE) ? this.demand : (off >= fb_off || this.idle_door_s >= 60);
           if (want && off >= s.min_off_s) this.enter(ST.COOL);
           break;
         }
@@ -275,12 +371,17 @@
           if (this.out_.heater) this.heat_on_s += dt;
           let done = false, timeout = false;
           if (this.end_defrost) done = true;
-          else if (this.evap_ok && this.evap_ >= s.defrost_end_f) done = true;
-          else if (!this.evap_ok && this.heat_on_s >= this.defrostHeatLimitS()) done = true;
+          else if (use_evap && this.evap_ >= s.defrost_end_f) done = true;
+          else if (!use_evap && this.heat_on_s >= this.defrostHeatLimitS()) done = true;
           if (!done && ss >= s.defrost_max_min * 60) { done = true; timeout = true; }
           if (done) {
-            if (!timeout && !this.end_defrost && this.evap_ok) { this.recordHeatTime(this.heat_on_s); this.timeouts = 0; A[AL.DEFROST_TIMEOUT] = false; }
-            if (timeout && this.evap_ok && ++this.timeouts >= 2) A[AL.DEFROST_TIMEOUT] = true;
+            if (p.test.active) {
+              const t = p.test; t.defrosts++;
+              if (t.cur_peak > -1e8) { t.def_peak_sum += t.cur_peak; if (t.cur_peak < t.def_peak_min) t.def_peak_min = t.cur_peak; }
+              t.cur_peak = -1e9;
+            }
+            if (!timeout && !this.end_defrost && use_evap) { this.recordHeatTime(this.heat_on_s); this.timeouts = 0; A[AL.DEFROST_TIMEOUT] = false; }
+            if (timeout && use_evap && ++this.timeouts >= 2) A[AL.DEFROST_TIMEOUT] = true;
             p.run_since_defrost_s = 0; p.wall_since_defrost_s = 0;
             this.force_defrost = this.end_defrost = false;
             this.enter(ST.DRIP);
@@ -337,7 +438,8 @@
   const CF = { OK: 0, DEAD: 1, STALL: 2 };
   function defaultFaults() {
     return { cab: SF.OK, cab_drift_f: 10.0, evap: SF.OK, backup: SF.OK, backup_present: false,
-      current_dead: false, heater_open: false, comp: CF.OK, comp_relay_stuck: false, heat_relay_stuck: false };
+      current_dead: false, heater_open: false, comp: CF.OK, comp_relay_stuck: false, heat_relay_stuck: false,
+      door_sensor: SF.OK, door_stuck_open: false, v5_sag: false };
   }
   class FreezerModel {
     constructor() { this.p = { ambient_f: 70.0, doors_per_day: 6.0, humidity: 1.0 }; this.f = defaultFaults(); this.reset(); }
@@ -350,8 +452,9 @@
       this.comp_run = false; this.heat_on = false; this.comp_run_s = 0; this.door_s = 0;
       this.next_door_s = this.p.doors_per_day > 0 ? 86400.0 / this.p.doors_per_day : 1e12;
       this.stuck_set = false; this.stuck_cab = 0;
-      this.r_cab = cab; this.r_evap = evap; this.r_bak = NaN; this.r_amps = 0;
+      this.r_cab = cab; this.r_evap = evap; this.r_bak = NaN; this.r_amps = 0; this.r_v5 = 5.05; this.r_door = 0;
     }
+    doorIsOpen() { return this.door_s > 0 || this.f.door_stuck_open; }
     doorOpen() { this.cab_t += 1.5; this.frost += 0.02 * this.p.humidity; this.door_s = 30; }
     step(dt_total, relay_comp, relay_heat) {
       const f = this.f, p = this.p;
@@ -369,6 +472,7 @@
           if (this.next_door_s <= 0) { this.doorOpen(); this.next_door_s = 86400.0 / p.doors_per_day; }
         }
         if (this.door_s > 0) this.door_s -= dt;
+        const door_open = this.door_s > 0 || f.door_stuck_open;
         const eff = 1.0 / (1.0 + this.frost * 0.8);
         let de = 0;
         if (this.comp_run) de += 0.01 * (-25.0 - this.evap_t);
@@ -385,6 +489,7 @@
         let dc = (p.ambient_f - this.cab_t) / 36000.0;
         if (fan) dc -= 0.0003 * eff * (this.cab_t - this.evap_t); else dc -= 0.00002 * (this.cab_t - this.evap_t);
         if (this.heat_on) dc += 0.0004;
+        if (door_open) { dc += 0.002; this.frost += dt / 3600.0 * 0.3 * p.humidity; }
         this.cab_t += dc * dt;
         this.evap_t = new_e;
       }
@@ -408,14 +513,17 @@
         else if (f.comp === CF.OK) a += (this.comp_run_s <= 1.0) ? 5.5 : 1.0;
       }
       if (this.heat_on) a += 3.3;
-      if (this.door_s > 0) a += 0.3;
+      const door_open = this.door_s > 0 || f.door_stuck_open;
+      if (door_open) a += 0.3;
       a += this.noise(0.02);
       if (a < 0) a = 0;
       this.r_amps = f.current_dead ? NaN : a;
+      this.r_door = f.door_sensor !== SF.OK ? -2 : (door_open ? 1 : 0);
+      this.r_v5 = (f.v5_sag ? 4.30 : 5.05) - 0.01 * a + this.noise(0.01);
     }
   }
 
-  const FC = { ST, STATE_NAMES, SRC, SRC_NAMES, ALERT_CODES, ALERT_TEXT, CRITICAL, AL, SF, CF,
-    defaultSettings, defaultFaults, newPersist, blReady, Controller, FreezerModel };
+  const FC = { ST, STATE_NAMES, SRC, SRC_NAMES, ALERT_CODES, ALERT_TEXT, CRITICAL, AL, SF, CF, TE,
+    defaultSettings, defaultFaults, newPersist, newTest, blReady, Controller, FreezerModel };
   if (typeof module !== 'undefined' && module.exports) module.exports = FC; else root.FC = FC;
 })(typeof window !== 'undefined' ? window : globalThis);

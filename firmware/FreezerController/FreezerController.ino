@@ -1,10 +1,10 @@
 // ============================================================================
 //  ESP32 freezer controller for a Whirlpool upright freezer (WZF34X16DW).
 //
-//  Three jobs run side by side:
+//  Jobs that run side by side:
 //    control task (core 1, high priority)  sensors -> control core -> relays,
-//                                          once a second, watched by a
-//                                          hardware watchdog
+//                                          once a second, hardware watchdog
+//    sampler task (core 0)                 current + 5 V, 10x a second
 //    loop()       (core 1, low priority)   web app, display, saving to flash
 //    net task     (core 0)                 ntfy alerts/commands, heartbeat
 //  If anything network-related hangs, the control task doesn't notice.
@@ -21,20 +21,17 @@ NetSettings net;
 CalData cal;
 Live live;
 SemaphoreHandle_t g_lock;
-HistPt* hist = nullptr;
-int hist_count = 0, hist_head = 0;
 Event events[EV_LEN];
 int ev_count = 0, ev_head = 0;
 const char* resetReason = "other";
-bool simActive = false;
+bool simActive = false, safeMode = false;
 volatile bool wifiUp = false, apMode = false;
 volatile int wifiRssi = 0;
 char ipStr[16] = "";
-volatile bool historyDirty = false, settingsDirty = false;
+volatile bool historyDirty = false, restartReq = false;
 uint32_t bootLastSeen = 0;
 volatile bool simOutageReq = false;
 volatile uint32_t simOutageMin = 30;
-volatile bool restartReq = false;
 uint64_t simMs = 0;
 
 uint64_t uptimeMs() { return (uint64_t)(esp_timer_get_time() / 1000ULL); }
@@ -55,19 +52,23 @@ static const char* resetName() {
 
 // ---------------------------------------------------------------- per-step bookkeeping
 // Called with the lock held, after every controller step (real or simulated).
-struct MinuteAcc { double cab = 0, evap = 0, amps = -1; int nc = 0, ne = 0; };
-static MinuteAcc acc;
-static uint32_t prevMask = 0;
+static uint32_t prevMask = 0, prevDoorOpens = 0;
 static fc::State prevState = fc::ST_STARTUP;
-static uint64_t defrostStart = 0, lastMinute = 0, lastPersist = 0;
+static bool prevTest = false;
+static uint64_t defrostStart = 0, lastPersist = 0;
 static bool persistDue = false;
 
 static void afterStep(const fc::Inputs& in, uint64_t clock, bool outage) {
   live.cab = in.cab_f; live.evap = in.evap_f; live.bak = in.backup_f; live.amps = in.amps;
+  live.v5 = in.v5; live.door = in.door;
+  fc::Outputs o = ctl.outputs();
+  Sample smp = {in.cab_f, in.evap_f, in.amps, (uint8_t)ctl.state(), o.comp, o.heater, ctl.baselineTest(), outage,
+                ctl.s.door_sensor ? in.door : (int8_t)-1, 0};
   if (outage) {
-    live.cab = live.evap = live.bak = live.amps = NAN;
+    live.cab = live.evap = live.bak = live.amps = live.v5 = NAN;
+    smp.cab = smp.evap = smp.amps = NAN;
+    smp.comp = smp.heat = false;
   } else {
-    // State changes worth logging (not every cool/idle flip)
     fc::State st = ctl.state();
     if (st != prevState) {
       if (st == fc::ST_DEFROST) { addEvent(EV_STATE, "Defrost started"); defrostStart = clock; }
@@ -76,7 +77,6 @@ static void afterStep(const fc::Inputs& in, uint64_t clock, bool outage) {
       else if (prevState == fc::ST_STARTUP) addEvent(EV_STATE, "Startup delay over, control running");
       prevState = st;
     }
-    // Alerts: log and push to the phone
     uint32_t mask = ctl.alertMask();
     if (mask != prevMask) {
       for (int i = 0; i < fc::AL_COUNT; i++) {
@@ -93,29 +93,25 @@ static void afterStep(const fc::Inputs& in, uint64_t clock, bool outage) {
       }
       prevMask = mask;
     }
+    bool test = ctl.baselineTest();
+    if (prevTest && !test) {
+      String sum = testSummary(ctl.testStats());
+      addEvent(EV_INFO, "Baseline test ended");
+      notify(simActive ? "Freezer (sim)" : "Freezer baseline test", sum.c_str(), 3, "bar_chart");
+    }
+    prevTest = test;
+    uint32_t opens = ctl.doorOpens();
+    smp.door_edges = (uint8_t)(opens - prevDoorOpens);
+    prevDoorOpens = opens;
   }
-
-  // Minute history
-  if (!outage) {
-    if (!isnan(in.cab_f)) { acc.cab += in.cab_f; acc.nc++; }
-    if (!isnan(in.evap_f)) { acc.evap += in.evap_f; acc.ne++; }
-    if (!isnan(in.amps) && in.amps > acc.amps) acc.amps = in.amps;
-  }
-  if (clock - lastMinute >= 60000) {
-    lastMinute = clock;
-    HistPt p;
-    p.cab10 = acc.nc ? (int16_t)lround(acc.cab / acc.nc * 10) : NO_T;
-    p.evap10 = acc.ne ? (int16_t)lround(acc.evap / acc.ne * 10) : NO_T;
-    p.amps20 = acc.amps >= 0 ? (uint8_t)min(254L, lround(acc.amps * 20)) : 255;
-    p.st = outage ? 9 : (uint8_t)ctl.state();
-    histPush(p);
-    acc = MinuteAcc();
-  }
+  histAdd(smp);
+  bbSecond(smp);
   if (clock - lastPersist >= 600000) { lastPersist = clock; persistDue = true; }
 }
 
 // ---------------------------------------------------------------- control task
 static void controlTask(void*) {
+  bbRegisterTask(TK_CONTROL, xTaskGetCurrentTaskHandle());
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   esp_task_wdt_config_t wcfg = {.timeout_ms = 15000, .idle_core_mask = 0, .trigger_panic = true};
   esp_task_wdt_reconfigure(&wcfg);
@@ -127,9 +123,11 @@ static void controlTask(void*) {
   TickType_t last = xTaskGetTickCount();
   fc::Persist simSaved = ctl.persist();
   uint64_t outageUntil = 0, outageStart = 0;
+  bool stableMarked = false;
 
   for (;;) {
     esp_task_wdt_reset();
+    bbBeat(TK_CONTROL);
 
     if (simActive) {
       hwAllOff();  // relays never move in sim mode
@@ -159,6 +157,8 @@ static void controlTask(void*) {
           ctl.s = s;
           ctl.begin(simMs, &simSaved);
           prevState = fc::ST_STARTUP;
+          prevTest = ctl.baselineTest();
+          prevDoorOpens = 0;
           addEvent(EV_INFO, "Power restored after %u min (simulated reboot)", (unsigned)((simMs - outageStart) / 60000));
         }
         fc::Outputs o = ctl.outputs();
@@ -167,24 +167,29 @@ static void controlTask(void*) {
         in.evap_f = model.readEvap();
         in.backup_f = model.readBackup();
         in.amps = model.readAmps();
+        in.door = model.readDoor();
+        in.v5 = model.readV5();
         ctl.step(in);
         afterStep(in, simMs, false);
         if (simMs % 600000 == 0) simSaved = ctl.persist();
       }
+      { Lock l; hwSimAmps(model.readAmps()); bbSnapshot(); }
     } else {
       fc::Inputs in;
-      hwRead(in);  // ~150 ms of sampling, outside the lock
+      hwRead(in);  // a few ms of ADC reads, outside the lock
       in.now_ms = uptimeMs();
       fc::Outputs o;
       {
         Lock l;
         o = ctl.step(in);
         afterStep(in, in.now_ms, false);
+        bbSnapshot();
       }
       hwRelays(o.comp, o.heater);
     }
 
     if (persistDue) { persistDue = false; savePersist(); }
+    if (!stableMarked && uptimeMs() > 30ULL * 60 * 1000) { stableMarked = true; bbStable(); }
     vTaskDelayUntil(&last, pdMS_TO_TICKS(1000));
   }
 }
@@ -195,11 +200,14 @@ void setup() {
   Serial.begin(115200);
   resetReason = resetName();
   g_lock = xSemaphoreCreateRecursiveMutex();
-  hist = (HistPt*)calloc(HIST_LEN, sizeof(HistPt));
 
   storageBegin();
+  bbBoot(resetReason);  // before anything writes the black box
+  safeMode = bbStreak() >= SAFE_MODE_CRASHES;
+  bool histOk = histBegin();
   loadSettings();
-  loadHistory();
+  histLoad();
+  loadEvents();
   simActive = net.sim_mode;
 
   fc::Persist p;
@@ -210,27 +218,50 @@ void setup() {
   } else {
     ctl.begin(uptimeMs(), have ? &p : nullptr);
   }
-  addEvent(EV_INFO, "Controller started (%s)%s", resetReason, simActive ? ", SIMULATION MODE" : "");
+  prevTest = ctl.baselineTest();
+  addEvent(EV_INFO, "Controller started (%s)%s%s", resetReason, simActive ? ", SIMULATION MODE" : "",
+           safeMode ? ", SAFE MODE after repeated crashes" : "");
+  if (!histOk) addEvent(EV_INFO, "Not enough memory for history");
+  if (bbHave()) addEvent(EV_ALERT, "Black box saved from before the last restart");
 
   displayBegin();
+  bbRegisterTask(TK_LOOP, xTaskGetCurrentTaskHandle());
   xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, nullptr, 1);
-  netBegin();  // may take ~15 s to join WiFi; control is already running
+  hwStartSampler();
+  if (!safeMode) netBegin();  // may take ~15 s to join WiFi; control is already running
 }
 
 void loop() {
-  netLoop();
+  bbBeat(TK_LOOP);
+  if (!safeMode) netLoop();
 
   static uint32_t lastDisp = 0;
   if (millis() - lastDisp >= 1000) { lastDisp = millis(); displayUpdate(); }
 
   static uint32_t lastHistSave = millis();
-  if (historyDirty && millis() - lastHistSave > 3600000UL) { lastHistSave = millis(); saveHistory(); }
+  if (historyDirty && millis() - lastHistSave > 3600000UL) {
+    lastHistSave = millis();
+    historyDirty = false;
+    histSave();
+    saveEvents();
+  }
+
+  // Safe mode: after a while (or a 5 s button hold), try normal mode again.
+  if (safeMode) {
+    static uint32_t held = 0;
+    if (digitalRead(PIN_BUTTON) == LOW) { if (!held) held = millis(); } else held = 0;
+    if ((held && millis() - held > 5000) || uptimeMs() > (uint64_t)SAFE_MODE_HOURS * 3600000ULL) {
+      bbLeaveSafeMode();
+      restartReq = true;
+    }
+  }
 
   if (restartReq) {
     delay(800);  // let the HTTP reply go out
     hwAllOff();
     savePersist();
-    saveHistory();
+    histSave();
+    saveEvents();
     ESP.restart();
   }
   delay(2);

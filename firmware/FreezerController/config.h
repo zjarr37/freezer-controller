@@ -30,6 +30,8 @@
 #define PIN_CURRENT      32   // ACS712 output through a 10k/20k divider
 #define PIN_DS18B20      25   // with a 4.7k pull-up to 3V3
 #define PIN_BUTTON       13   // optional push button to GND (wakes the screen)
+#define PIN_HALL         33   // 49E hall door sensor (ADC1)
+#define PIN_V5           36   // 5 V rail through a 10k/10k divider (ADC1, input only)
 
 #define PIN_TFT_CS        5
 #define PIN_TFT_DC       17
@@ -44,6 +46,11 @@
 #define THERM_SHORT_MV   60       // below this = thermistor shorted
 #define ACS_MV_PER_A     185.0    // ACS712-05B
 #define ACS_DIV_RATIO    1.5      // 10k (top) / 20k (bottom) divider: pin mV x 1.5
+#define V5_DIV_RATIO     2.0      // 10k / 10k divider on the 5 V monitor
+
+// ---- Crash protection ---------------------------------------------------------
+#define SAFE_MODE_CRASHES  3      // this many crashes in a row -> safe mode (network off)
+#define SAFE_MODE_HOURS    6      // then try normal mode again after this long
 
 // ---- Time --------------------------------------------------------------------
 // POSIX time zone string. Eastern US:
@@ -56,4 +63,4 @@
 #define NTFY_POLL_S     20                  // how often to check for phone commands
 #define HEARTBEAT_S     300                 // healthchecks.io ping interval
 
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.1.0"

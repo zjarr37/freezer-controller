@@ -22,7 +22,7 @@ def plot(name, window=None):
                            gridspec_kw={"height_ratios": [3, 1.3, 0.5]})
     ax[0].plot(tt, sel("cab_true"), color="#1b4f8a", lw=1.4, label="cabinet (actual)")
     ax[0].plot(tt, sel("cab_read"), color="#1b4f8a", lw=0.6, alpha=0.5, ls="--", label="cabinet (sensor)")
-    ax[0].plot(tt, sel("evap_true"), color="#d1495b", lw=0.9, label="evaporator coil")
+    ax[0].plot(tt, sel("evap_true"), color="#d1495b", lw=0.9, label="evap")
     ax[0].set_ylabel("°F")
     ax[0].axhline(0, color="#888", lw=0.5)
     ax2 = ax[0].twinx()
