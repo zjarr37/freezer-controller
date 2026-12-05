@@ -26,9 +26,9 @@ for (const [name, cfg] of Object.entries(TRACES)) {
   const at = (cfg.at || []).slice();
   let bad = 0, firstBad = null;
   for (const ln of lines) {
-    const [t, cab, evap, bak, amps, door, v5, comp, heat, st, mask, test] = ln.split(',');
+    const [t, cab, evap, bak, amps, door, v5, comp, heat, st, mask, test, ch] = ln.split(",");
     while (at.length && at[0][0] <= Number(t)) at.shift()[1](c);
-    const o = c.step({ now_ms: Number(t), cab_f: num(cab), evap_f: num(evap), backup_f: num(bak), amps: num(amps), door: Number(door), v5: num(v5) });
+    const o = c.step({ now_ms: Number(t), cab_f: num(cab), evap_f: num(evap), backup_f: num(bak), amps: num(amps), door: Number(door), v5: num(v5), comp_health: ch === undefined ? -1 : Number(ch) });
     const ok = (o.comp ? 1 : 0) === Number(comp) && (o.heater ? 1 : 0) === Number(heat) &&
       c.state_ === Number(st) && c.alertMask() === Number(mask) && (c.p.test.active ? 1 : 0) === Number(test);
     if (!ok) { bad++; if (!firstBad) firstBad = { t, want: [comp, heat, st, mask, test], got: [o.comp, o.heater, c.state_, c.alertMask(), c.p.test.active] }; }

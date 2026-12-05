@@ -1,6 +1,7 @@
 // WiFi, setup portal, web app + API, ntfy alerts/commands, heartbeat.
 #include "app.h"
 #include "web_ui.h"
+#include "src/core/door.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
@@ -8,6 +9,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <time.h>
 
 extern uint32_t bootLastSeen;
@@ -21,6 +23,29 @@ static char wifiSsid[33] = "", wifiPass[65] = "";
 static uint32_t lastWifiTry = 0;
 
 // ------------------------------------------------------------------ helpers
+// Sends a reply in ~1 KB chunks (chunked transfer), so big answers never sit
+// in RAM as one string (that slowly fragments memory over weeks).
+struct ChunkOut : JsonOut {
+  char buf[1024];
+  size_t n = 0;
+  bool started = false;
+  void begin(const char* type = "application/json") {
+    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+    server.send(200, type, "");
+    started = true;
+  }
+  void write(const char* s, size_t len) override {
+    while (len) {
+      size_t k = sizeof buf - n < len ? sizeof buf - n : len;
+      memcpy(buf + n, s, k);
+      n += k; s += k; len -= k;
+      if (n == sizeof buf) flush();
+    }
+  }
+  void flush() { if (n) { server.sendContent(buf, n); n = 0; } }
+  void end() { flush(); server.sendContent(""); }
+};
+
 static void jnum(String& s, const char* k, double v, int dec = 1, bool comma = true) {
   s += '"'; s += k; s += "\":";
   if (isnan(v) || isinf(v)) s += "null";
@@ -117,6 +142,10 @@ static Field FIELDS[] = {
   {"stall_a", 'd', &ctl.s.stall_a, 2, 15, 0},
   {"stall_s", 'u', &ctl.s.stall_s, 1, 20, 0},
   {"fallback_bias", 'd', &ctl.s.fallback_bias, 1, 1.5, 0},
+  {"mains_v", 'd', &ctl.s.mains_v, 100, 130, 0},
+  {"pf_comp", 'd', &ctl.s.pf_comp, 0.3, 1.0, 0},
+  {"kwh_price", 'd', &ctl.s.kwh_price, 0, 2, 0},
+  {"ecal_t0", 'd', &ctl.s.ecal_t0, 0, 4.2e9, 0},
   {"ntfy_topic", 's', net.ntfy_topic, 0, 0, sizeof(net.ntfy_topic)},
   {"ntfy_server", 's', net.ntfy_server, 0, 0, sizeof(net.ntfy_server)},
   {"hc_url", 's', net.hc_url, 0, 0, sizeof(net.hc_url)},
@@ -125,46 +154,152 @@ static Field FIELDS[] = {
   {"div_r", 'd', &net.div_r, 1000, 100000, 0},
   {"sim_mode", 'b', &net.sim_mode, 0, 1, 0},
   {"sim_speed", 'u', &net.sim_speed, 1, 3600, 0},
+  {"backup_ntfy", 'b', &net.backup_ntfy, 0, 1, 0},
+  {"ota_pw", 's', net.ota_pw, 0, 0, sizeof(net.ota_pw)},  // secret: never sent to the app
 };
+static bool isSecret(const char* k) { return !strcmp(k, "ota_pw"); }
+static bool notInBackup(const char* k) { return !strcmp(k, "ota_pw") || !strcmp(k, "ntfy_topic") || !strcmp(k, "hc_url") || !strcmp(k, "sim_mode"); }
+static volatile uint32_t settingsChangedMs = 0;
 
-static String settingsJson() {
+// mode 0: for the app (no secrets, plus "ota_pw_set"); 1: storage (everything); 2: backup (no secrets/topic)
+static void fieldsJson(JsonOut& o, int mode) {
   String s = "{";
   Lock l;
   for (auto& f : FIELDS) {
+    if (mode == 2 && notInBackup(f.k)) continue;
+    if (mode == 0 && isSecret(f.k)) continue;
     switch (f.t) {
-      case 'd': jnum(s, f.k, *(double*)f.p, 3); break;
+      case 'd': jnum(s, f.k, *(double*)f.p, f.p == &ctl.s.ecal_t0 ? 0 : 3); break;
       case 'u': jnum(s, f.k, *(uint32_t*)f.p, 0); break;
       case 'b': s += '"'; s += f.k; s += "\":"; s += *(bool*)f.p ? "true," : "false,"; break;
       case 's': jstr(s, f.k, (const char*)f.p); break;
     }
   }
+  if (mode == 0) { s += "\"ota_pw_set\":"; s += net.ota_pw[0] ? "true," : "false,"; }
   s.remove(s.length() - 1);
   s += '}';
-  return s;
+  o.str(s.c_str());
 }
+void settingsToJson(JsonOut& o, bool secrets) { fieldsJson(o, secrets ? 1 : 0); }
+static String settingsJson() { StringOut o; fieldsJson(o, 0); return o.s; }
+
+static void setFields(const String& body, bool skipBackupExcluded) {
+  Lock l;
+  for (auto& f : FIELDS) {
+    if (skipBackupExcluded && notInBackup(f.k)) continue;
+    String v;
+    if (!jget(body, f.k, v)) continue;
+    double d = v.toDouble();
+    switch (f.t) {
+      case 'd': *(double*)f.p = constrain(d, f.lo, f.hi); break;
+      case 'u': *(uint32_t*)f.p = (uint32_t)constrain(d, f.lo, f.hi); break;
+      case 'b': *(bool*)f.p = (v == "true" || v == "1"); break;
+      case 's': strlcpy((char*)f.p, v.c_str(), f.cap); break;
+    }
+  }
+}
+void settingsFromJson(const String& body) { setFields(body, false); }
 
 static void applySettings(const String& body) {
   bool simWas = net.sim_mode;
-  {
-    Lock l;
-    for (auto& f : FIELDS) {
-      String v;
-      if (!jget(body, f.k, v)) continue;
-      double d = v.toDouble();
-      switch (f.t) {
-        case 'd': *(double*)f.p = constrain(d, f.lo, f.hi); break;
-        case 'u': *(uint32_t*)f.p = (uint32_t)constrain(d, f.lo, f.hi); break;
-        case 'b': *(bool*)f.p = (v == "true" || v == "1"); break;
-        case 's': strlcpy((char*)f.p, v.c_str(), f.cap); break;
-      }
-    }
-  }
+  setFields(body, false);
   saveSettings();
+  settingsChangedMs = millis();
   addEvent(EV_INFO, "Settings changed");
   if (net.sim_mode != simWas) {
     addEvent(EV_INFO, net.sim_mode ? "Switching to simulation mode" : "Leaving simulation mode");
     restartReq = true;
   }
+}
+
+// ------------------------------------------------------------------ backup
+// Settings, calibration, learned baseline and compressor-start "normal".
+// Never the WiFi password, ntfy topic, heartbeat URL or update password.
+static void backupJson(JsonOut& o) {
+  char b[400];
+  int n = snprintf(b, sizeof b, "{\"type\":\"freezer-backup\",\"v\":1,\"fw\":\"%s\",\"t\":%lu,\"settings\":", FW_VERSION,
+                   (unsigned long)nowEpoch());
+  o.write(b, n);
+  fieldsJson(o, 2);
+  fc::Baseline bl;
+  {
+    Lock l;
+    bl = ctl.baseline();
+    n = snprintf(b, sizeof b,
+                 ",\"cal\":{\"cab_r25\":%.3f,\"cab_beta\":%.3f,\"evap_r25\":%.3f,\"evap_beta\":%.3f,\"cab_ice_r\":%.3f,"
+                 "\"evap_ice_r\":%.3f,\"door_closed_mv\":%.1f,\"door_ajar_mv\":%.1f}",
+                 cal.cab.r25, cal.cab.beta, cal.evap.r25, cal.evap.beta, cal.cab_ice_r, cal.evap_ice_r, cal.door_closed_mv, cal.door_ajar_mv);
+  }
+  o.write(b, n);
+  n = snprintf(b, sizeof b, ",\"baseline\":{\"on_s\":%.1f,\"off_s\":%.1f,\"heat_s\":%.1f,\"cycles\":%lu,\"defrosts\":%lu},\"health\":",
+               bl.on_s, bl.off_s, bl.heat_s, (unsigned long)bl.cycles, (unsigned long)bl.defrosts);
+  o.write(b, n);
+  startsLearnJson(o);
+  o.str("}");
+}
+
+// Returns the substring of the object at "key" (brace matched), or "".
+static String jobj(const String& body, const char* key) {
+  int i = body.indexOf(String("\"") + key + "\"");
+  if (i < 0) return "";
+  int a = body.indexOf('{', i);
+  if (a < 0) return "";
+  int depth = 0;
+  bool inStr = false;
+  for (int k = a; k < (int)body.length(); k++) {
+    char ch = body[k];
+    if (inStr) { if (ch == '\\') k++; else if (ch == '"') inStr = false; continue; }
+    if (ch == '"') inStr = true;
+    else if (ch == '{') depth++;
+    else if (ch == '}' && --depth == 0) return body.substring(a, k + 1);
+  }
+  return "";
+}
+
+static bool restoreBackup(const String& body, String& msg) {
+  String t;
+  if (!jget(body, "type", t) || t != "freezer-backup") { msg = "That isn't a freezer backup file"; return false; }
+  String s = jobj(body, "settings"), c = jobj(body, "cal"), bl = jobj(body, "baseline"), h = jobj(body, "health");
+  if (s.length()) setFields(s, true);
+  auto num = [](const String& src, const char* k, double& out) { String v; if (jget(src, k, v)) { out = v.toDouble(); return true; } return false; };
+  int parts = s.length() ? 1 : 0;
+  if (c.length()) {
+    Lock l;
+    double v;
+    if (num(c, "cab_r25", v) && v > 100 && v < 1e6) cal.cab.r25 = v;
+    if (num(c, "cab_beta", v) && v > 1000 && v < 10000) cal.cab.beta = v;
+    if (num(c, "evap_r25", v) && v > 100 && v < 1e6) cal.evap.r25 = v;
+    if (num(c, "evap_beta", v) && v > 1000 && v < 10000) cal.evap.beta = v;
+    if (num(c, "cab_ice_r", v)) cal.cab_ice_r = v;
+    if (num(c, "evap_ice_r", v)) cal.evap_ice_r = v;
+    if (num(c, "door_closed_mv", v)) cal.door_closed_mv = v;
+    if (num(c, "door_ajar_mv", v)) cal.door_ajar_mv = v;
+    parts++;
+  }
+  if (bl.length()) {
+    fc::Baseline b;
+    double v;
+    if (num(bl, "on_s", v)) b.on_s = v;
+    if (num(bl, "off_s", v)) b.off_s = v;
+    if (num(bl, "heat_s", v)) b.heat_s = v;
+    if (num(bl, "cycles", v)) b.cycles = (uint32_t)v;
+    if (num(bl, "defrosts", v)) b.defrosts = (uint32_t)v;
+    if (b.on_s > 0 && b.on_s < 20000 && b.off_s >= 0 && b.off_s < 20000) { Lock l; ctl.restoreBaseline(b); parts++; }
+  }
+  if (h.length()) {
+    fc::HealthLearn L;
+    double v;
+    if (num(h, "n", v)) L.n = (uint32_t)v;
+    num(h, "base_ms", L.base_ms); num(h, "base_peak", L.base_peak); num(h, "base_run", L.base_run);
+    num(h, "rec_ms", L.rec_ms); num(h, "rec_peak", L.rec_peak); num(h, "rec_run", L.rec_run);
+    startsRestoreLearn(L);
+    parts++;
+  }
+  saveSettings();
+  savePersist();
+  addEvent(EV_INFO, "Settings restored from a backup");
+  msg = "Restored (settings, calibration, baseline). WiFi, phone topic and passwords were left as they are";
+  return parts > 0;
 }
 
 // ------------------------------------------------------------------ API
@@ -192,6 +327,14 @@ static void handleState() {
   jnum(s, "door", ctl.s.door_sensor ? (double)live.door : NAN, 0);
   jnum(s, "door_opens_24h", ctl.s.door_sensor ? (double)histDoors24h() : NAN, 0);
   jnum(s, "v5", ctl.s.v5_sensor ? live.v5 : NAN, 2);
+  jnum(s, "hall_mv", ctl.s.door_sensor ? live.hall_mv : NAN, 0);
+  jnum(s, "door_frac", ctl.s.door_sensor ? live.door_frac : NAN, 2);
+  s += "\"def_wait\":"; s += ctl.defrostWaiting() ? "true," : "false,";
+  s += "\"fast_adc\":"; s += hwFastAdc() ? "true," : "false,";
+  s += "\"pf\":"; s += String(ctl.s.pf_comp, 3); s += ",\"mains_v\":"; s += String(ctl.s.mains_v, 0);
+  s += ",\"kwh_price\":"; s += String(ctl.s.kwh_price, 3); s += ",\"ecal_t0\":"; s += String(ctl.s.ecal_t0, 0); s += ',';
+  if (ctl.s.current_sensor) { StringOut h; startsStateJson(h); s += "\"health\":"; s += h.s; s += ','; }
+  else s += "\"health\":null,";
   s += "\"safe\":"; s += safeMode ? "true," : "false,";
   s += "\"bb\":"; s += bbHave() ? "true," : "false,";
   {
@@ -252,36 +395,51 @@ static void handleState() {
     s += "\"heater_open\":"; s += f.heater_open ? "true," : "false,";
     jnum(s, "comp", f.comp, 0);
     s += "\"comp_relay_stuck\":"; s += f.comp_relay_stuck ? "true," : "false,";
-    s += "\"heat_relay_stuck\":"; s += f.heat_relay_stuck ? "true" : "false";
+    s += "\"heat_relay_stuck\":"; s += f.heat_relay_stuck ? "true," : "false,";
+    s += "\"door_stuck_open\":"; s += f.door_stuck_open ? "true," : "false,";
+    jnum(s, "door_sensor", f.door_sensor, 0);
+    s += "\"v5_sag\":"; s += f.v5_sag ? "true," : "false,";
+    jnum(s, "start_slow", f.start_slow, 0, false);
     s += "}";
   }
   s += "}";
   server.send(200, "application/json", s);
 }
 
+// /api/history?a=<s ago>&b=<s ago>&n=<points>  (or ?h=<hours> for the last h hours)
 static void handleHistory() {
   bbNet(NA_WEB);
-  double h = server.hasArg("h") ? server.arg("h").toDouble() : 24;
-  server.send(200, "application/json", histJson(h));
+  double a = server.hasArg("a") ? server.arg("a").toDouble() : (server.hasArg("h") ? server.arg("h").toDouble() : 24) * 3600;
+  double b = server.hasArg("b") ? server.arg("b").toDouble() : 0;
+  int n = server.hasArg("n") ? server.arg("n").toInt() : 600;
+  ChunkOut o;
+  o.begin();
+  histQuery(a, b, n, o);
+  o.end();
 }
 
 static void handleEvents() {
   static const char* K[] = {"info", "state", "alert", "clear"};
-  String s;
-  s.reserve(8000);
-  s = "{\"events\":[";
-  Lock l;
-  for (int i = 0; i < ev_count; i++) {
-    const Event& e = events[(ev_head - 1 - i + EV_LEN) % EV_LEN];
-    if (i) s += ',';
-    s += "{\"t\":";
-    s += e.t > 1000000000UL ? String((double)e.t * 1000.0, 0) : String(e.t);
-    s += ",\"k\":\""; s += K[e.k < 4 ? e.k : 0]; s += "\",";
-    jstr(s, "m", e.m, false);
-    s += '}';
+  ChunkOut o;
+  o.begin();
+  o.str("{\"events\":[");
+  for (int i = 0; i < EV_LEN; i++) {
+    String s;
+    {
+      Lock l;
+      if (i >= ev_count) break;
+      const Event& e = events[(ev_head - 1 - i + EV_LEN) % EV_LEN];
+      if (i) s += ',';
+      s += "{\"t\":";
+      s += e.t > 1000000000UL ? String((double)e.t * 1000.0, 0) : String(e.t);
+      s += ",\"k\":\""; s += K[e.k < 4 ? e.k : 0]; s += "\",";
+      jstr(s, "m", e.m, false);
+      s += '}';
+    }
+    o.str(s.c_str());
   }
-  s += "]}";
-  server.send(200, "application/json", s);
+  o.str("]}");
+  o.end();
 }
 
 static void reply(bool ok, const String& msg) {
@@ -326,22 +484,36 @@ static void handleCmd() {
     else { ctl.cmdEndTest(); msg = "Test ended"; }
   } else if (c == "bltest_start" || c == "bltest_stop" || c == "bltest_clear") {
     Lock l;
-    if (c == "bltest_start") { ok = ctl.cmdBaselineTest(true); msg = ok ? "Baseline test started" : ctl.lastRefusal(); }
+    if (c == "bltest_start") {
+      ok = ctl.cmdBaselineTest(true);
+      if (ok) {
+        msg = String("Baseline test started: ") + (ctl.s.bltest_max_h > 0 ? String(ctl.s.bltest_max_h, 0) + " h" : String("no time limit")) +
+              ", ends early if +" + String(ctl.s.bltest_hi_f, 0) + "°F / -" + String(ctl.s.bltest_lo_f, 0) + "°F from target";
+      } else msg = ctl.lastRefusal();
+    }
     else if (c == "bltest_stop") { ok = ctl.cmdBaselineTest(false); msg = ok ? "Baseline test stopped" : ctl.lastRefusal(); }
     else { ctl.clearTestResult(); msg = "Cleared"; }
-  } else if (c == "cal_door_closed" || c == "cal_door_open") {
+  } else if (c == "cal_door_closed" || c == "cal_door_ajar") {
     if (simActive) { ok = false; msg = "Not available in sim mode"; }
     else if (!ctl.s.door_sensor) { ok = false; msg = "Tick 'Door sensor' and save first"; }
-    else if (isnan(live.hall_mv)) { ok = false; msg = "Door sensor isn't reading"; }
     else {
-      if (c == "cal_door_closed") cal.door_closed_mv = live.hall_mv; else cal.door_open_mv = live.hall_mv;
-      saveSettings();
-      double gap = fabs(cal.door_closed_mv - cal.door_open_mv);
-      msg = (cal.door_closed_mv && cal.door_open_mv)
-                ? (gap < 60 ? String("Readings too close (") + String(gap, 0) + " mV). Move the magnet closer"
-                            : String("Door calibrated (") + String(gap, 0) + " mV apart)")
-                : String("Saved. Now do the other position");
+      double mv = live.hall_mv;
+      fc::DoorCalCheck r = c == "cal_door_closed" ? fc::DoorSensor::checkClosed(mv) : fc::DoorSensor::checkAjar(cal.door_closed_mv, mv);
+      ok = r.ok;
+      msg = r.msg;
+      if (ok) {
+        if (c == "cal_door_closed") cal.door_closed_mv = mv; else cal.door_ajar_mv = mv;
+        saveSettings();
+        if (cal.door_closed_mv && cal.door_ajar_mv) msg += String(" (") + String(fabs(cal.door_closed_mv - cal.door_ajar_mv), 0) + " mV apart)";
+      }
     }
+  } else if (c == "health_reset") {
+    startsReset(); msg = "Compressor start health will relearn over the next ~30 starts";
+  } else if (c == "ecal_start") {
+    if (!timeValid() && !simActive) { ok = false; msg = "Needs the clock set (WiFi) first"; }
+    else { { Lock l; ctl.s.ecal_t0 = simActive ? simMs / 1000.0 + 1.0 : nowEpoch(); } saveSettings(); msg = "Started. Reset the Kill-A-Watt's kWh now, then come back in a day or two"; }
+  } else if (c == "ecal_cancel") {
+    { Lock l; ctl.s.ecal_t0 = 0; } saveSettings(); msg = "Calibration cancelled";
   } else if (c == "bb_clear") {
     bbClear(); msg = "Black box cleared";
   } else if (c == "crash_test") {
@@ -384,6 +556,8 @@ static void handleCmd() {
         else if (k == "current_dead") f.current_dead = v; else if (k == "heater_open") f.heater_open = v;
         else if (k == "comp") f.comp = v; else if (k == "comp_relay_stuck") f.comp_relay_stuck = v;
         else if (k == "heat_relay_stuck") f.heat_relay_stuck = v;
+        else if (k == "door_stuck_open") f.door_stuck_open = v; else if (k == "door_sensor") f.door_sensor = v;
+        else if (k == "v5_sag") f.v5_sag = v; else if (k == "start_slow") f.start_slow = v < 1 ? 1 : v;
         else { ok = false; msg = "Unknown fault"; }
         if (ok) msg = "Fault set";
       } else { ok = false; msg = "Unknown command"; }
@@ -391,6 +565,29 @@ static void handleCmd() {
   } else { ok = false; msg = "Unknown command"; }
   if (ok && c != "ntfy_test") addEvent(EV_INFO, "Web: %s", c.c_str());
   reply(ok, msg);
+}
+
+// ------------------------------------------------------------------ firmware update upload
+static bool otaAuth = false;
+static String otaErr;
+static void handleOtaUpload() {
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    otaErr = "";
+    otaAuth = false;
+    if (!net.ota_pw[0]) { otaErr = "Set an update password in Settings first"; return; }
+    if (server.arg("pw") != net.ota_pw) { delay(1500); otaErr = "Wrong update password"; return; }  // slow down guessing
+    otaAuth = true;
+    addEvent(EV_INFO, "Firmware upload started (%s)", up.filename.c_str());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) otaErr = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (otaAuth && !otaErr.length() && Update.write(up.buf, up.currentSize) != up.currentSize) otaErr = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (otaAuth && !otaErr.length() && !Update.end(true)) otaErr = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    if (otaAuth) Update.abort();
+    otaErr = "Upload interrupted";
+  }
 }
 
 // ------------------------------------------------------------------ WiFi setup portal
@@ -438,6 +635,8 @@ static String statusText() {
   String s(b);
   if (ctl.baselineTest()) s += " Baseline test running (" + String(ctl.testStats().elapsed_s / 3600.0, 1) + " h).";
   if (ctl.s.door_sensor && live.door == 1) s += " Door is OPEN.";
+  int h = startsHealth();
+  if (h >= 1) s += String(" Compressor starts: ") + fc::StartMonitor::healthName(h) + ".";
   uint32_t m = ctl.alertMask();
   if (!m) s += " No problems.";
   else for (int i = 0; i < fc::AL_COUNT; i++) if (m & (1u << i)) { s += " ⚠ "; s += fc::alertText((fc::Alert)i); s += '.'; }
@@ -493,6 +692,48 @@ static void pollCommands() {
   http.end();
 }
 
+// Settings backup to the ntfy topic as a file attachment (turn on auto-download
+// in the ntfy app to keep it). Weekly, and 10 minutes after settings change.
+static bool postBackup() {
+  StringOut o;
+  backupJson(o);
+  WiFiClientSecure cl;
+  cl.setInsecure();
+  HTTPClient http;
+  http.setTimeout(10000);
+  String url = String(net.ntfy_server) + "/" + net.ntfy_topic;
+  if (!http.begin(cl, url)) return false;
+  char fn[48];
+  time_t t = time(nullptr);
+  struct tm tmv;
+  localtime_r(&t, &tmv);
+  strftime(fn, sizeof fn, "freezer-backup-%Y-%m-%d.json", &tmv);
+  http.addHeader("Filename", fn);
+  http.addHeader("Title", "Freezer settings backup");
+  http.addHeader("Priority", "1");
+  http.addHeader("Tags", "floppy_disk");
+  int code = http.sendRequest("PUT", (uint8_t*)o.s.c_str(), o.s.length());
+  http.end();
+  return code >= 200 && code < 300;
+}
+
+static void maybeBackup() {
+  if (!net.backup_ntfy || !net.ntfy_topic[0] || simActive || !timeValid()) return;
+  static uint32_t lastTry = 0;
+  if (lastTry && millis() - lastTry < 3600000UL) return;  // at most hourly attempts
+  Preferences p;
+  p.begin("bk", false);
+  uint32_t last = p.getUInt("t", 0);
+  uint32_t now = nowEpoch();
+  bool changed = settingsChangedMs && millis() - settingsChangedMs > 600000UL;
+  bool weekly = now - last > 7 * 86400UL && millis() > 1800000UL;  // not right at boot
+  if (changed || weekly) {
+    lastTry = millis();
+    if (postBackup()) { p.putUInt("t", now); settingsChangedMs = 0; }
+  }
+  p.end();
+}
+
 static void heartbeat() {
   bbNet(NA_HEARTBEAT);
   WiFiClientSecure cl;
@@ -536,6 +777,7 @@ static void netTask(void*) {
         else vTaskDelay(pdMS_TO_TICKS(5000));  // try again shortly
       }
       if (millis() - lastPoll > NTFY_POLL_S * 1000UL) { lastPoll = millis(); pollCommands(); }
+      maybeBackup();
     }
     if (net.hc_url[0] && !simActive && (lastBeat == 0 || millis() - lastBeat > HEARTBEAT_S * 1000UL)) {
       lastBeat = millis();
@@ -592,7 +834,19 @@ void netBegin() {
   server.on("/api/settings", HTTP_GET, [] { server.send(200, "application/json", settingsJson()); });
   server.on("/api/settings", HTTP_POST, [] { applySettings(server.arg("plain")); server.send(200, "application/json", settingsJson()); });
   server.on("/api/cmd", HTTP_POST, handleCmd);
-  server.on("/api/blackbox", HTTP_GET, [] { bbNet(NA_WEB); server.send(200, "application/json", bbJson()); });
+  server.on("/api/blackbox", HTTP_GET, [] { bbNet(NA_WEB); ChunkOut o; o.begin(); bbJson(o); o.end(); });
+  server.on("/api/starts", HTTP_GET, [] { bbNet(NA_WEB); ChunkOut o; o.begin(); startsJson(o); o.end(); });
+  server.on("/api/backup", HTTP_GET, [] {
+    server.sendHeader("Content-Disposition", "attachment; filename=\"freezer-backup.json\"");
+    ChunkOut o; o.begin(); backupJson(o); o.end();
+  });
+  server.on("/api/restore", HTTP_POST, [] { String m; bool ok = restoreBackup(server.arg("plain"), m); reply(ok, m); });
+  // Firmware update: POST the .bin to /api/ota?pw=<update password>
+  server.on("/api/ota", HTTP_POST, [] {
+    bool ok = otaAuth && otaErr.length() == 0 && !Update.hasError();
+    reply(ok, ok ? String("Update installed. Restarting; it confirms itself after 10 minutes") : (otaErr.length() ? otaErr : String("Update failed")));
+    if (ok) { addEvent(EV_INFO, "Firmware update installed"); otaSetPending(); restartReq = true; }
+  }, handleOtaUpload);
   server.on("/setup", HTTP_GET, [] { server.send_P(200, "text/html", SETUP_PAGE); });
   server.on("/setup", HTTP_POST, [] {
     Preferences w;

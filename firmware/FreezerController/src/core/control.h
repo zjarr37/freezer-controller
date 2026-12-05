@@ -46,6 +46,7 @@ enum Alert : uint8_t {
   AL_DOOR_OPEN,          // door open longer than the alarm time
   AL_SENSOR_DOOR,        // door sensor enabled but reading nonsense
   AL_SUPPLY_LOW,         // 5 V supply sagging
+  AL_COMP_START,         // compressor failing to start / hard starting (health monitor)
   AL_COUNT
 };
 
@@ -98,6 +99,17 @@ struct Settings {
 
   // Fallback
   double fallback_bias = 1.15;  // run longer / rest shorter than baseline
+
+  // Defrost waits for a running compressor to finish its cycle, up to this long
+  uint32_t defrost_wait_min = 60;
+  // Baseline test: ignore the warm limit this long after a defrost (recovery)
+  uint32_t bltest_grace_min = 30;
+
+  // Energy estimate (not used by control)
+  double mains_v = 120;         // assumed line voltage
+  double pf_comp = 0.80;        // compressor power factor (Kill-A-Watt calibration adjusts it)
+  double kwh_price = 0.15;      // $/kWh, 0 = don't show cost
+  double ecal_t0 = 0;           // Kill-A-Watt calibration start (epoch s), 0 = none running
 };
 
 // Learned averages used when sensors fail.
@@ -142,6 +154,7 @@ struct Inputs {
   double amps = NAN;
   int8_t door = -1;   // 1 open, 0 closed, -1 unknown/uncalibrated, -2 sensor fault
   double v5 = NAN;    // 5 V rail, volts
+  int8_t comp_health = -1;  // from the start monitor: -1 unknown, 0 good, 1 watch, 2 bad
 };
 
 struct Outputs {
@@ -167,6 +180,8 @@ class Controller {
   bool cmdTest(bool comp, bool heater, uint32_t seconds);  // bench test
   void cmdEndTest();
   bool cmdBaselineTest(bool on);  // start/stop the baseline test
+  void restoreBaseline(const Baseline& b) { p_.bl = b; }  // from a settings backup
+  bool defrostWaiting() const { return due_wait_s_ > 0; }  // due, letting the run finish
   void clearTestResult() { if (!p_.test.active) p_.test = TestStats(); }
 
   // Status
@@ -231,6 +246,8 @@ class Controller {
   // Defrost
   bool force_defrost_ = false, end_defrost_ = false;
   double heat_on_s_ = 0;   // heater-on time in current defrost
+  double due_wait_s_ = 0;  // defrost due but compressor still finishing its run
+  uint64_t drip_end_ = 0;  // when the last drip ended (0 = none since boot)
   uint8_t timeouts_ = 0;
 
   // Current checks

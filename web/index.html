@@ -55,6 +55,16 @@ main{max-width:640px;margin:0 auto;padding:6px max(4vw,12px)}
 .allok{display:flex;gap:10px;align-items:center;color:var(--good);font-weight:600}
 .fig{position:relative;height:190px}.fig.tall{height:240px}.fig.short{height:120px}
 .fig svg{position:absolute;inset:0;width:100%;height:100%}
+.fig.zoom{touch-action:pan-y;cursor:grab;user-select:none;-webkit-user-select:none}
+.fig.ov{height:58px;touch-action:none;cursor:ew-resize;user-select:none;-webkit-user-select:none}
+.split{display:flex;height:10px;border-radius:5px;overflow:hidden;margin-top:10px;background:var(--soft)}
+.split i{display:block;height:100%}
+.tapcard{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;width:100%;background:none;border:0;padding:0;min-height:0;text-align:left;font-weight:400}
+.hdot{width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:7px;vertical-align:1px}
+table.mini{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+table.mini td,table.mini th{padding:5px 4px;border-bottom:1px solid var(--line);text-align:right}
+table.mini th{color:var(--muted);font-weight:500}table.mini td:first-child,table.mini th:first-child{text-align:left}
+progress{width:100%;height:10px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin-top:8px}
 .legend span{display:inline-flex;align-items:center;gap:5px}.legend i{width:12px;height:4px;border-radius:2px;display:inline-block}
 button,.btn{font:inherit;font-size:15px;font-weight:600;min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:var(--soft);color:var(--ink);cursor:pointer}
@@ -151,6 +161,10 @@ nav.tabs button[hidden]{display:none}
       <button id="bEndDefrost" hidden>End defrost</button>
     </div>
   </div>
+  <div class="card" id="compCard" hidden>
+    <button type="button" class="tapcard" id="compTap"><span><span class="hdot" id="compDot"></span><b>Compressor starts</b> <span id="compTxt" class="muted"></span></span><span class="muted" id="compArrow">›</span></button>
+    <div id="compBody" hidden></div>
+  </div>
   <div class="card">
     <div class="cardh">Health</div>
     <dl class="kv" id="health"></dl>
@@ -159,22 +173,30 @@ nav.tabs button[hidden]{display:none}
 
 <section class="view" id="v-hist">
   <div class="card">
-    <div class="seg" id="rangeSeg"><button data-h="1">1h</button><button data-h="6">6h</button><button data-h="24" class="on">24h</button><button data-h="168">7d</button><button data-h="720">1mo</button><button data-h="2160">3mo</button><button data-h="8760">1yr</button></div>
-    <p class="muted small" id="tierNote" style="margin:8px 0 0"></p>
+    <div class="cardh"><span id="winLabel">Last 24 hours</span><span class="muted small" id="tierNote"></span></div>
+    <div class="fig ov" id="histO"><svg></svg></div>
+    <p class="muted small" style="margin:6px 0 0">Pinch or scroll on a chart to zoom, drag to move, or drag the box above. Double-tap a chart for the last 24 hours.</p>
   </div>
   <div class="card">
     <div class="cardh">Temperatures</div>
-    <div class="fig tall" id="histT"><svg></svg></div>
+    <div class="fig tall zoom" id="histT"><svg></svg></div>
     <div class="legend"><span><i style="background:var(--acc)"></i>cabinet</span><span><i style="background:var(--acc);opacity:.2;height:10px"></i>min to max</span><span><i style="background:#d1495b"></i>evap</span><span><i style="background:var(--cool);opacity:.25;height:10px"></i>cooling</span><span><i style="background:var(--defrost);opacity:.35;height:10px"></i>defrost</span><span><i style="background:var(--test);height:4px"></i>baseline test</span><span><i style="background:var(--defrost);width:3px;height:10px"></i>door opened</span><span><i style="background:var(--out);opacity:.5;height:10px"></i>power out</span></div>
   </div>
   <div class="card">
     <div class="cardh"><span>Compressor duty</span><span class="muted small" id="dutyNote"></span></div>
-    <div class="fig short" id="histD"><svg></svg></div>
+    <div class="fig short zoom" id="histD"><svg></svg></div>
     <p class="muted small" style="margin:8px 0 0">Share of time the compressor ran. A slow climb over months points to a worn gasket, dirty condenser or a leak.</p>
   </div>
   <div class="card">
     <div class="cardh">Current draw <span class="muted small">peak</span></div>
-    <div class="fig short" id="histA"><svg></svg></div>
+    <div class="fig short zoom" id="histA"><svg></svg></div>
+  </div>
+  <div class="card">
+    <div class="cardh"><span>Energy <span class="muted small">for this window, estimated</span></span><span class="muted small" id="enNote"></span></div>
+    <dl class="kv" id="enKv"></dl>
+    <div class="split" id="enSplit"></div>
+    <div class="legend"><span><i style="background:var(--cool)"></i>compressor</span><span><i style="background:var(--defrost)"></i>defrost heater</span></div>
+    <p class="muted small" id="enFoot" style="margin:8px 0 0"></p>
   </div>
   <div class="card">
     <div class="cardh">Learned baseline <span class="muted small" id="blState"></span></div>
@@ -234,7 +256,17 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 async function j(url, opt) { const r = await fetch(url, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opt || {})); if (!r.ok) throw new Error(r.status); return r.json(); }
 const HTTP = {
-  state: () => j('/api/state'), history: (h) => j('/api/history?h=' + h), events: () => j('/api/events'),
+  state: () => j('/api/state'), history: (a, b, n) => j(`/api/history?a=${Math.round(a)}&b=${Math.round(b || 0)}&n=${n || 600}`), events: () => j('/api/events'),
+  starts: () => j('/api/starts'), backup: () => j('/api/backup'),
+  restore: (o) => j('/api/restore', { method: 'POST', body: JSON.stringify(o) }),
+  ota: (file, pw, onProgress) => new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/ota?pw=' + encodeURIComponent(pw));
+    x.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(Math.round(100 * e.loaded / e.total)); };
+    x.onload = () => { try { resolve(JSON.parse(x.responseText)); } catch (e) { resolve({ ok: false, msg: 'Unexpected reply' }); } };
+    x.onerror = () => resolve({ ok: false, msg: 'Upload failed (lost connection)' });
+    const fd = new FormData(); fd.append('fw', file, file.name); x.send(fd);
+  }),
   settings: () => j('/api/settings'), saveSettings: (o) => j('/api/settings', { method: 'POST', body: JSON.stringify(o) }),
   cmd: (c, a) => j('/api/cmd', { method: 'POST', body: JSON.stringify(Object.assign({ c }, a || {})) }),
   blackbox: () => j('/api/blackbox'),
@@ -256,9 +288,9 @@ const ALERT_TEXT = {
   HEATER_STUCK: 'Heater on when it should be off', COMP_NO_CURRENT: 'Compressor on but drawing no current',
   COMP_STUCK: 'Compressor on when it should be off', COMP_STALL: 'Compressor stalling on start',
   CURRENT_SENSOR: 'Current sensor not reading', DOOR_OPEN: 'Door left open', SENSOR_DOOR: 'Door sensor fault',
-  SUPPLY_LOW: '5 V supply low',
+  SUPPLY_LOW: '5 V supply low', COMP_START: 'Compressor hard starting or failing to start',
 };
-let S = null, view = 'live', histH = 24, lastHist = 0, lastSpark = 0, lastEv = 0, settingsCache = null, dirty = {};
+let S = null, view = 'live', lastHist = 0, lastSpark = 0, lastEv = 0, settingsCache = null, dirty = {};
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
 function dur(s) { if (s == null) return ''; s = Math.max(0, s | 0); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); if (m < 60) return m + ' min'; const h = Math.floor(m / 60); return h + ' h ' + String(m % 60).padStart(2, '0') + ' m'; }
@@ -310,7 +342,8 @@ function renderLive() {
   }
   if (hasV5) $('sV5').textContent = s.v5.toFixed(2) + ' V';
   renderTest(s); renderBB(s);
-  $('sDef').textContent = s.st === 'DEFROST' ? 'now' : s.def_h == null ? '--' : s.def_h < 1 ? Math.round(s.def_h * 60) + ' min' : s.def_h.toFixed(1) + ' h';
+  $('sDef').textContent = s.st === 'DEFROST' ? 'now' : s.def_wait ? 'after this run' : s.def_h == null ? '--' : s.def_h < 1 ? Math.round(s.def_h * 60) + ' min' : s.def_h.toFixed(1) + ' h';
+  renderComp(s);
   // alerts
   const ab = $('alertBox');
   if (s.alerts.length) {
@@ -393,12 +426,55 @@ function drawBB() {
   void n;
 }
 
+// ---------------------------------------------------------------- compressor start health
+const H_UI = { '-1': ['Learning', 'var(--idle)'], 0: ['Good', 'var(--good)'], 1: ['Watch', 'var(--defrost)'], 2: ['Bad', 'var(--bad)'] };
+let compOpen = false, startsData = null;
+function renderComp(s) {
+  const h = s.health;
+  $('compCard').hidden = !h;
+  if (!h) return;
+  const [name, col] = H_UI[h.h] || H_UI['-1'];
+  $('compDot').style.background = col;
+  $('compTxt').textContent = h.h === -1 && h.fails === 0 ? `${name} (${Math.min(h.n, 30)}/30 starts)`
+    : `${name}${h.n ? ` · starts in ${(h.rec_ms / 1000).toFixed(2)} s (normal ${(h.base_ms / 1000).toFixed(2)} s)` : ''}`;
+}
+async function loadStarts() { try { startsData = await API.starts(); drawStarts(); } catch (e) {} }
+function drawStarts() {
+  const d = startsData, body = $('compBody');
+  if (!d || !compOpen) return;
+  const h = d.health, days = d.daily || [], rec = (d.recent || []).slice(-12).reverse();
+  const tday = { st: days.map(() => 1), step: 86400, ms: days.map((r) => r[3] / 1000), msmax: days.map((r) => r[4] / 1000), run: days.map((r) => r[6] / 100) };
+  const note = h.h === 2 ? (h.fails ? 'A start failed recently (current stayed high, then the overload tripped or the controller cut it). If it keeps happening, check the start relay / capacitor on the compressor.' : 'Several slow starts in a row. Usually the start relay or capacitor wearing out; low wall voltage can do it too.')
+    : h.h === 1 ? 'Starts are drifting from normal. Worth keeping an eye on.' : h.h === 0 ? 'Starts look like they always have.' : 'Learning what normal looks like from the first 30 starts.';
+  const row = (r) => { const dt = r[0] > 1e9 ? dayClock(r[0] * 1000) : '--'; const f = r[5] & 1 ? '<b style="color:var(--bad)">failed</b>' : r[5] & 2 ? 'slow' : ''; return `<tr><td>${esc(dt)}</td><td>${(r[2] / 1000).toFixed(2)} s</td><td>${(r[1] / 100).toFixed(1)} A</td><td>${(r[4] / 100).toFixed(2)} A</td><td>${f}</td></tr>`; };
+  body.innerHTML = `<p class="muted small" style="margin:10px 0">${esc(note)}</p>
+    <dl class="kv"><dt>Start time, recent / normal</dt><dd>${(h.rec_ms / 1000).toFixed(2)} / ${(h.base_ms / 1000).toFixed(2)} s</dd>
+    <dt>Peak, recent / normal</dt><dd>${(d.rec_peak || 0).toFixed(1)} / ${(d.base_peak || 0).toFixed(1)} A</dd>
+    <dt>Running current, recent / normal</dt><dd>${(h.rec_run || 0).toFixed(2)} / ${(h.base_run || 0).toFixed(2)} A</dd>
+    <dt>Failed starts (all time)</dt><dd>${h.fails}</dd><dt>Starts learned</dt><dd>${h.n}</dd></dl>
+    ${days.length > 1 ? `<div class="cardh" style="margin-top:14px">Start time by day <span class="muted small">average and slowest</span></div><div class="fig short" id="stFig"><svg></svg></div>
+    <div class="cardh" style="margin-top:10px">Running current by day</div><div class="fig short" id="runFig"><svg></svg></div>` : ''}
+    <table class="mini" style="margin-top:12px"><tr><th>Recent starts</th><th>time</th><th>peak</th><th>running</th><th></th></tr>${rec.map(row).join('')}</table>
+    ${d.lowres ? '<p class="muted small">Low-resolution mode (10 readings a second): start times are rounded to 0.1 s.</p>' : ''}
+    <p class="muted small" style="margin:10px 0 6px">Replaced the start relay or capacitor? Reset so it learns the new normal.</p>
+    <div class="row"><button type="button" data-c="health_reset" class="warn">Reset learning</button></div>`;
+  if (days.length > 1) {
+    chart($('stFig'), tday, { series: [{ k: 'msmax', c: 'var(--defrost)', w: 1.2 }, { k: 'ms', c: 'var(--acc)', w: 2 }], min: 0, minSpan: 0.3, unit: 's', lastLabel: 'today' });
+    chart($('runFig'), tday, { series: [{ k: 'run', c: 'var(--ink)', w: 1.6 }], minSpan: 0.2, unit: 'A', lastLabel: 'today' });
+  }
+}
+$('compTap').onclick = () => { compOpen = !compOpen; $('compBody').hidden = !compOpen; $('compArrow').textContent = compOpen ? '⌄' : '›'; if (compOpen) loadStarts(); };
+
 // ---------------------------------------------------------------- charts
 function chart(el, d, o) {
   const svg = el.querySelector('svg'), W = el.clientWidth, H = el.clientHeight;
   if (!W || !H || !d || !d.st || !d.st.length) { svg.innerHTML = ''; return; }
   const narrow = W < 420, padL = 34, padR = 8, padT = 8, padB = 22, iw = W - padL - padR, ih = H - padT - padB;
-  const n = d.st.length, xs = (i) => padL + (n <= 1 ? 0 : i / (n - 1) * iw);
+  const n = d.st.length, win = o.win;
+  // Time mode (history): x by "seconds ago" within the window, shifted for data age.
+  const shift = win && d._t && S && S.time ? Math.max(0, (S.time - d._t) / 1000) : 0;
+  const agoOf = (i) => d.ago + shift - i * d.step;
+  const xs = win ? (i) => padL + (win.a - agoOf(i)) / (win.a - win.b) * iw : (i) => padL + (n <= 1 ? 0 : i / (n - 1) * iw);
   const series = o.series.map((sr) => ({ ...sr, v: d[sr.k] || [] }));
   let all = []; series.forEach((sr) => sr.v.forEach((v) => { if (v != null) all.push(v); }));
   if (o.band && d[o.band[0]]) [o.band[0], o.band[1]].forEach((k) => d[k].forEach((v) => { if (v != null) all.push(v); }));
@@ -412,10 +488,11 @@ function chart(el, d, o) {
   const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
   const ys = (v) => padT + ih - (v - lo) / (hi - lo) * ih;
   let g = '';
-  const bw = iw / Math.max(1, n - 1);
+  const bw = win ? Math.max(0.5, d.step / (win.a - win.b) * iw) : iw / Math.max(1, n - 1);
   const coarse = !!o.coarse;
   // background bands: fine data by state, coarse data by flags
-  const keyAt = (i) => coarse ? ((d.flags[i] & 2) ? 9 : (d.flags[i] & 1) ? 3 : 0) : d.st[i];
+  // Coarse buckets: shade defrost only up to hourly (a whole day shaded for one defrost would mislead).
+  const keyAt = (i) => coarse ? ((d.flags[i] & 2) ? 9 : ((d.flags[i] & 1) && d.step <= 3600) ? 3 : 0) : d.st[i];
   let i0 = 0;
   for (let i = 1; i <= n; i++) {
     if (i === n || keyAt(i) !== keyAt(i0)) {
@@ -430,12 +507,16 @@ function chart(el, d, o) {
     const y = ys(v);
     g += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${Math.round(v * 100) / 100}${o.unit || ''}</text>`;
   }
-  const spanS = (n - 1) * d.step, xt = narrow ? 3 : 5;
-  for (let k = 0; k <= xt; k++) {
-    const i = Math.round(k / xt * (n - 1)), ago = spanS * (1 - k / xt);
-    const txt = k === xt ? 'now' : ago >= 172800 ? Math.round(ago / 86400) + 'd' : ago >= 3600 ? Math.round(ago / 3600) + 'h' : ago >= 60 ? Math.round(ago / 60) + 'm' : Math.round(ago) + 's';
-    g += `<text x="${xs(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === xt ? 'end' : 'middle'}" font-size="11" fill="var(--muted)">${txt}</text>`;
+  if (win) g += timeAxis(win, padL, iw, H, narrow);
+  else {
+    const spanS = (n - 1) * d.step, xt = narrow ? 3 : 5;
+    for (let k = 0; k <= xt; k++) {
+      const i = Math.round(k / xt * (n - 1)), ago = spanS * (1 - k / xt);
+      const txt = k === xt ? (o.lastLabel || 'now') : ago >= 172800 ? Math.round(ago / 86400) + 'd' : ago >= 3600 ? Math.round(ago / 3600) + 'h' : ago >= 60 ? Math.round(ago / 60) + 'm' : Math.round(ago) + 's';
+      g += `<text x="${xs(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === xt ? 'end' : 'middle'}" font-size="11" fill="var(--muted)">${txt}</text>`;
+    }
   }
+  g += `<clipPath id="clip_${el.id}"><rect x="${padL}" y="0" width="${iw}" height="${H}"/></clipPath><g clip-path="url(#clip_${el.id})">`;
   // baseline test strip along the top
   if (d.flags) {
     let t0 = -1;
@@ -466,29 +547,207 @@ function chart(el, d, o) {
   }
   // door openings as ticks along the bottom
   if (o.doors && d.doors) d.doors.forEach((c, i) => { if (c > 0) g += `<rect x="${xs(i) - 1}" y="${padT + ih - 10}" width="2.5" height="10" fill="var(--defrost)"/>`; });
+  g += '</g>';
+  if (o.box) {  // overview: the main window as a box with handles
+    const x0 = padL + (win.a - o.box.a) / (win.a - win.b) * iw, x1 = padL + (win.a - o.box.b) / (win.a - win.b) * iw;
+    const l = Math.max(padL, Math.min(x0, x1)), r = Math.min(padL + iw, Math.max(x0, x1, l + 3));
+    g += `<rect x="${padL}" y="${padT}" width="${Math.max(0, l - padL)}" height="${ih}" fill="var(--bg)" opacity=".6"/><rect x="${r}" y="${padT}" width="${Math.max(0, padL + iw - r)}" height="${ih}" fill="var(--bg)" opacity=".6"/>`;
+    g += `<rect x="${l}" y="${padT}" width="${r - l}" height="${ih}" fill="none" stroke="var(--acc)" stroke-width="2" rx="3"/><rect x="${l - 3}" y="${padT + ih / 2 - 9}" width="6" height="18" rx="2" fill="var(--acc)"/><rect x="${r - 3}" y="${padT + ih / 2 - 9}" width="6" height="18" rx="2" fill="var(--acc)"/>`;
+  }
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML = g;
 }
 function niceStep(x) { const e = Math.pow(10, Math.floor(Math.log10(x))), f = x / e; return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * e; }
 
-let sparkData = null, histData = null;
-async function loadSpark() { try { sparkData = await API.history(6); drawSpark(); } catch (e) {} }
-function drawSpark() { if (!S || !sparkData) return; chart($('spark'), sparkData, { series: [{ k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], extra: [S.sp - S.diff / 2, S.sp + S.diff / 2] }); }
-async function loadHist() { try { histData = await API.history(histH); drawHist(); } catch (e) {} }
-const TIER_NOTE = { sec: 'Every second (kept in memory for the last hour)', min: 'Minute averages', '10m': '10-minute averages, shaded band shows min to max', hour: 'Hourly averages, shaded band shows min to max', day: 'Daily averages, shaded band shows min to max' };
+// Time axis labels: clock times for short windows, dates for long ones.
+const TICKS = [1, 5, 10, 30, 60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800, 1209600, 2592000, 7776000, 15552000, 31536000];
+function timeAxis(win, padL, iw, H, narrow) {
+  const span = win.a - win.b, want = narrow ? 3.2 : 5;
+  let step = TICKS.find((t) => span / t <= want) || TICKS[TICKS.length - 1];
+  const now = S && S.time ? S.time : Date.now();
+  const tz = new Date(now).getTimezoneOffset() * 60;  // align ticks to local midnight etc.
+  let g = '';
+  const t0 = now / 1000 - win.a, t1 = now / 1000 - win.b;
+  for (let t = Math.ceil((t0 - tz) / step) * step + tz; t <= t1; t += step) {
+    const x = padL + (t - t0) / span * iw;
+    if (x < padL + 14 || x > padL + iw - (win.b === 0 ? 40 : 14)) continue;
+    const d = new Date(t * 1000);
+    const txt = span > 2 * 86400 ? d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+      : step < 60 ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+      : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    g += `<line x1="${x}" x2="${x}" y1="${H - 24}" y2="${H - 20}" stroke="var(--muted)"/><text x="${x}" y="${H - 6}" text-anchor="middle" font-size="11" fill="var(--muted)">${txt}</text>`;
+  }
+  if (win.b === 0) g += `<text x="${padL + iw}" y="${H - 6}" text-anchor="end" font-size="11" fill="var(--muted)">now</text>`;
+  return g;
+}
+
+let sparkData = null, histData = null, ovData = null;
+const stamp = (d) => { if (d) d._t = S && S.time ? S.time : Date.now(); return d; };
+async function loadSpark() { try { sparkData = stamp(await API.history(6 * 3600, 0, 300)); drawSpark(); } catch (e) {} }
+function drawSpark() { if (!S || !sparkData) return; chart($('spark'), sparkData, { win: { a: 6 * 3600, b: 0 }, series: [{ k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], extra: [S.sp - S.diff / 2, S.sp + S.diff / 2] }); }
+
+// ---- zoomable history window (seconds ago: a = older edge, b = newer edge)
+const VIEW = { a: 86400, b: 0 }, MIN_W = 60, MAX_A = 730 * 86400;
+let ovWin = null, ovHold = false, histTimer = 0, ovTimer = 0, histReq = 0;
+function clampView(a, b) {
+  let w = Math.max(MIN_W, Math.min(MAX_A, a - b));
+  b = Math.max(0, b);
+  if (b + w > MAX_A) b = MAX_A - w;
+  if (b < w * 0.015) b = 0;  // close enough to now: follow live
+  return { a: b + w, b };
+}
+function setView(a, b) {
+  const v = clampView(a, b);
+  VIEW.a = v.a; VIEW.b = v.b;
+  if (!ovHold) ovWin = null;
+  drawHist();
+  clearTimeout(histTimer); histTimer = setTimeout(loadHist, 180);
+  if (!ovHold) { clearTimeout(ovTimer); ovTimer = setTimeout(loadOv, 400); }
+}
+function overviewWin() {
+  if (ovWin) return ovWin;
+  const w = VIEW.a - VIEW.b, mid = (VIEW.a + VIEW.b) / 2;
+  let b = Math.max(0, mid - 5 * w), a = b + 10 * w;
+  if (a > MAX_A) { a = MAX_A; b = Math.max(0, a - 10 * w); }
+  return { a, b };
+}
+async function loadHist() {
+  const id = ++histReq, w = Math.min(600, Math.max(120, Math.round(($('histT').clientWidth || 400))));
+  try { const d = stamp(await API.history(VIEW.a, VIEW.b, w)); if (id === histReq) { histData = d; drawHist(); } } catch (e) {}
+}
+async function loadOv() { const o = overviewWin(); try { ovData = stamp(await API.history(o.a, o.b, 200)); ovData._win = o; drawOv(); } catch (e) {} }
+const TIER_NOTE = { sec: 'every second', min: 'minute averages', '10m': '10-minute averages', hour: 'hourly averages', day: 'daily averages' };
+function durTxt(s) { return s >= 2 * 86400 ? Math.round(s / 86400) + ' days' : s >= 7200 ? Math.round(s / 3600) + ' hours' : s >= 120 ? Math.round(s / 60) + ' minutes' : Math.round(s) + ' seconds'; }
+function stepTxt(s) { return s >= 86400 ? Math.round(s / 86400) + ' d' : s >= 3600 ? Math.round(s / 3600) + ' h' : s >= 60 ? Math.round(s / 60) + ' min' : s + ' s'; }
+function winLabel() {
+  const w = VIEW.a - VIEW.b;
+  if (VIEW.b === 0) return 'Last ' + durTxt(w);
+  const now = S && S.time ? S.time : Date.now(), f = (ago) => dayClock(now - ago * 1000);
+  return `${f(VIEW.a)} to ${f(VIEW.b)}`;
+}
+function drawOv() {
+  const o = ovData && ovData._win ? ovData._win : overviewWin();
+  chart($('histO'), ovData || { st: [] }, { win: o, box: VIEW, series: [{ k: 'cab', c: 'var(--acc)', w: 1.4 }], coarse: true, minSpan: 4 });
+}
 function drawHist() {
+  drawOv();
+  $('winLabel').textContent = winLabel();
   if (!histData || !S) return;
-  const coarse = !['sec', 'min'].includes(histData.tier);
-  $('tierNote').textContent = TIER_NOTE[histData.tier] || '';
-  chart($('histT'), histData, { series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], band: coarse ? ['cab_min', 'cab_max'] : null, coarse, doors: true });
+  const win = { a: VIEW.a, b: VIEW.b }, coarse = histData.step > 60;
+  $('tierNote').textContent = (TIER_NOTE[histData.tier] || '') + (histData.step > ({ sec: 1, min: 60, '10m': 600, hour: 3600, day: 86400 }[histData.tier] || 0) ? ', merged to ' + stepTxt(histData.step) : '');
+  chart($('histT'), histData, { win, series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], band: histData.cab_min ? ['cab_min', 'cab_max'] : null, coarse, doors: true });
   const dv = histData.duty.filter((v) => v != null);
   $('dutyNote').textContent = dv.length ? 'avg ' + Math.round(dv.reduce((a, b) => a + b, 0) / dv.length) + '%' : '';
-  chart($('histD'), histData, { series: [{ k: 'duty', c: 'var(--cool)', w: 1.8 }], min: 0, max: 100, minSpan: 10, coarse: true, unit: '%' });
-  chart($('histA'), histData, { series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, coarse });
+  chart($('histD'), histData, { win, series: [{ k: 'duty', c: 'var(--cool)', w: 1.8 }], min: 0, max: 100, minSpan: 10, coarse: true, unit: '%' });
+  chart($('histA'), histData, { win, series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, coarse });
+  drawEnergy();
   const b = S.bl;
   $('blState').textContent = b.ready ? 'ready' : `learning ${b.n}/20`;
   $('blKv').innerHTML = [['Compressor on', b.on ? b.on.toFixed(0) + ' min' : '--'], ['Compressor off', b.off ? b.off.toFixed(0) + ' min' : '--'], ['Defrost heater time', b.heat ? b.heat.toFixed(0) + ' min' : '--'], ['Cycles learned', b.n]].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
+
+// ---- energy (current x assumed line voltage; compressor x power factor)
+function energyOf(d, a, b) {
+  const shift = d._t && S && S.time ? Math.max(0, (S.time - d._t) / 1000) : 0;
+  let cA = 0, hA = 0, cov = 0;
+  for (let i = 0; i < d.n; i++) {
+    const ago = d.ago + shift - i * d.step;
+    if (ago > a + d.step / 2 || ago < b - d.step / 2 || d.ac[i] == null) continue;
+    cA += d.ac[i] * d.step; hA += (d.ah[i] || 0) * d.step; cov += d.step;
+  }
+  return { compAh: cA / 3600, heatAh: hA / 3600, hours: cov / 3600 };
+}
+function drawEnergy() {
+  const d = histData;
+  if (!d || !d.ac) return;
+  if (!S.health && S.amps == null) { $('enKv').innerHTML = ''; $('enSplit').innerHTML = ''; $('enFoot').textContent = 'Needs the current sensor.'; $('enNote').textContent = ''; return; }
+  const e = energyOf(d, VIEW.a, VIEW.b), V = S.mains_v || 120, pf = S.pf || 0.8, price = S.kwh_price || 0;
+  if (e.hours < 0.01) { $('enKv').innerHTML = '<dt>No current data in this window</dt><dd></dd>'; $('enSplit').innerHTML = ''; return; }
+  const cK = V * pf * e.compAh / 1000, hK = V * e.heatAh / 1000, tot = cK + hK, perDay = tot / e.hours * 24;
+  const rows = [['Used', tot.toFixed(tot < 1 ? 3 : 2) + ' kWh'], ['Average', Math.round(tot / e.hours * 1000) + ' W'], ['At this rate', perDay.toFixed(2) + ' kWh/day · ' + Math.round(perDay * 30) + ' kWh/month']];
+  if (price > 0) rows.push(['Cost at this rate', '$' + (perDay * 30 * price).toFixed(2) + '/month · $' + (perDay * 365 * price).toFixed(0) + '/year']);
+  $('enKv').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  const cp = tot > 0 ? cK / tot * 100 : 0;
+  $('enSplit').innerHTML = `<i style="width:${cp}%;background:var(--cool)"></i><i style="width:${100 - cp}%;background:var(--defrost)"></i>`;
+  $('enNote').textContent = tot > 0 ? Math.round(cp) + '% / ' + Math.round(100 - cp) + '%' : '';
+  $('enFoot').textContent = `Estimate: ${V} V assumed, compressor power factor ${pf.toFixed(2)}${S.ecal_t0 ? '' : ' (calibrate with a Kill-A-Watt in Settings to tighten it)'}. Covers ${durTxt(e.hours * 3600)} of data.`;
+}
+
+// ---- gestures: pinch / drag / wheel / double-tap on the history charts
+function plotFrac(el, x) { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(1, (x - r.left - 34) / Math.max(1, r.width - 42))); }
+function attachZoom(el) {
+  const pts = new Map();
+  let st = null, moved = false, lastTap = 0;
+  const begin = () => {
+    const xs = [...pts.values()], v = { a: VIEW.a, b: VIEW.b };
+    st = { v, xs, g: xs.map((x) => v.a - plotFrac(el, x) * (v.a - v.b)) };
+  };
+  el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); pts.set(e.pointerId, e.clientX); moved = false; begin(); });
+  el.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, e.clientX);
+    const xs = [...pts.values()];
+    if (Math.abs(xs[0] - st.xs[0]) > 4) moved = true;
+    if (xs.length === 1) {
+      const w = st.v.a - st.v.b, f = plotFrac(el, xs[0]);
+      setView(st.g[0] + f * w, st.g[0] + f * w - w);
+    } else if (xs.length >= 2 && st.xs.length >= 2) {
+      const f1 = plotFrac(el, xs[0]), f2 = plotFrac(el, xs[1]);
+      if (Math.abs(f1 - f2) < 0.03) return;
+      const w = (st.g[0] - st.g[1]) / (f2 - f1);  // keeps both fingers on the same moments in time
+      if (w <= 0) return;
+      const a = st.g[0] + f1 * w;
+      setView(a, a - w);
+      moved = true;
+    }
+  });
+  const up = (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (pts.size) begin();
+    else if (!moved && e.pointerType !== 'mouse') {
+      const now = Date.now();
+      if (now - lastTap < 320) setView(86400, 0);
+      lastTap = now;
+    }
+  };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  el.addEventListener('dblclick', () => setView(86400, 0));
+  el.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const k = e.deltaY > 0 ? 1.5 : 1 / 1.5, g = VIEW.a - plotFrac(el, e.clientX) * (VIEW.a - VIEW.b);
+    setView(g + (VIEW.a - g) * k, g - (g - VIEW.b) * k);
+  }, { passive: false });
+}
+['histT', 'histD', 'histA'].forEach((id) => attachZoom($(id)));
+// Overview strip: drag the box, or its edges to stretch it.
+(function () {
+  const el = $('histO');
+  let mode = null, st = null;
+  const agoAt = (x, o) => o.a - plotFrac(el, x) * (o.a - o.b);
+  el.addEventListener('pointerdown', (e) => {
+    el.setPointerCapture(e.pointerId);
+    const o = ovData && ovData._win ? ovData._win : overviewWin();
+    ovWin = o; ovHold = true;
+    const r = el.getBoundingClientRect(), iw = r.width - 42, px = (ago) => r.left + 34 + (o.a - ago) / (o.a - o.b) * iw;
+    const xl = px(VIEW.a), xr = px(VIEW.b);
+    mode = Math.abs(e.clientX - xl) < 14 ? 'l' : Math.abs(e.clientX - xr) < 14 ? 'r' : 'move';
+    if (mode === 'move' && (e.clientX < xl || e.clientX > xr)) {  // tap outside: jump there
+      const w = VIEW.a - VIEW.b, g = agoAt(e.clientX, o);
+      setView(g + w / 2, g - w / 2);
+    }
+    st = { o, g: agoAt(e.clientX, o), v: { a: VIEW.a, b: VIEW.b } };
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!mode) return;
+    const g = agoAt(e.clientX, st.o), d = g - st.g;
+    if (mode === 'move') setView(st.v.a + d, st.v.b + d);
+    else if (mode === 'l') setView(Math.max(st.v.b + MIN_W, st.v.a + d), st.v.b);
+    else setView(st.v.a, Math.min(st.v.a - MIN_W, st.v.b + d));
+  });
+  const up = () => { if (!mode) return; mode = null; ovHold = false; ovWin = null; clearTimeout(ovTimer); ovTimer = setTimeout(loadOv, 300); };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+})();
 const ro = new ResizeObserver(() => { drawSpark(); drawHist(); if (bbOpen) drawBB(); });
 ro.observe($('spark')); ro.observe($('histT'));
 
@@ -531,7 +790,17 @@ const SCHEMA = [
   { g: 'Baseline test', note: 'Runs the freezer on the learned pattern only (as if both temperature sensors died) while the real sensors watch. Ends early if the temperature drifts past the limits below or a real fault appears. The baseline doesn\'t learn during the test.', items: [
     ['bltest_max_h', 'Length (0 = no limit)', 'num', 'h', 1], ['bltest_hi_f', 'End if warmer than target by', 'num', '°F', 1], ['bltest_lo_f', 'End if colder than target by', 'num', '°F', 1],
   ], buttons: [['bltest_start', 'Start test'], ['bltest_stop', 'Stop test']] },
+  { g: 'Energy', note: 'Estimated from the current sensor. Shown on the History tab for whatever window you zoom to.', items: [
+    ['mains_v', 'Line voltage (assumed)', 'num', 'V', 1], ['pf_comp', 'Compressor power factor', 'num', '', 0.01, 'The Kill-A-Watt calibration below sets this for you.'],
+    ['kwh_price', 'Electricity price', 'num', '$/kWh', 0.01, '0 hides the cost.'],
+  ], ecal: true },
   { g: 'Relay test', test: true, items: [] },
+  { g: 'Backup', note: 'Settings, calibration, the learned pattern and what normal compressor starts look like. Never the WiFi password, phone topic, heartbeat URL or update password.', items: [
+    ['backup_ntfy', 'Weekly backup to the phone topic', 'bool', null, null, 'Also sent 10 minutes after you change settings. In the ntfy app, turn on auto-download for attachments so the files stay on your phone.'],
+  ], backup: true },
+  { g: 'Firmware update', closed: true, items: [
+    ['ota_pw', 'Update password', 'password', null, null, 'Needed to install updates over WiFi. Blank turns updates off.'],
+  ], ota: true },
   { g: 'Advanced', closed: true, note: 'Defaults follow the Whirlpool tech sheet. Change with care.', items: [
     ['min_off_s', 'Compressor rest before restart', 'num', 's', 10], ['min_on_s', 'Shortest compressor run', 'num', 's', 10],
     ['startup_delay_s', 'Delay after power-up', 'num', 's', 10], ['defrost_max_gap_h', 'Defrost at least every', 'num', 'h', 1],
@@ -549,20 +818,22 @@ function fieldHTML([k, label, type, unit, step, help]) {
   if (type === 'bool') input = `<input type="checkbox" data-k="${k}" ${v ? 'checked' : ''}>`;
   else if (type === 'range') input = `<input type="range" min="5" max="100" step="5" data-k="${k}" value="${esc(v)}"><span>${esc(v)}%</span>`;
   else if (type === 'num') input = `<input type="number" inputmode="decimal" step="${step || 'any'}" data-k="${k}" value="${esc(v)}">${unit ? `<span>${esc(unit)}</span>` : ''}`;
+  else if (type === 'password') input = `<input type="password" autocomplete="new-password" data-k="${k}" value="" placeholder="${settingsCache.ota_pw_set ? 'set (type to change)' : 'not set'}">`;
   else input = `<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-k="${k}" value="${esc(v || '')}">`;
-  const wide = type === 'text' || type === 'topic';
+  const wide = type === 'text' || type === 'topic' || type === 'password';
   return `<div class="f ${wide ? 'wide' : ''}"><label>${esc(label)}</label><div class="in">${input}${type === 'topic' ? '<button type="button" id="genTopic" style="flex:none">New</button>' : ''}</div>${help ? `<div class="h">${esc(help)}</div>` : ''}</div>`;
 }
 function renderSettings() {
   const f = $('setForm');
   f.innerHTML = SCHEMA.map((sec) => {
     const body = sec.items.map(fieldHTML).join('') +
-      (sec.cal ? calHTML() : '') + (sec.test ? testHTML() : '') +
+      (sec.cal ? calHTML() : '') + (sec.test ? testHTML() : '') + (sec.ecal ? ecalHTML() : '') + (sec.backup ? backupHTML() : '') + (sec.ota ? otaHTML() : '') +
       (sec.buttons ? `<div class="row" style="margin-top:10px">${sec.buttons.map(([c, l]) => `<button type="button" data-c="${c}">${l}</button>`).join('')}</div>` : '');
     const note = sec.note ? `<p class="muted small" style="margin:0 0 6px">${esc(sec.note)}</p>` : '';
     return sec.closed ? `<details class="card"><summary>${esc(sec.g)}</summary>${note}${body}</details>` : `<div class="card"><div class="cardh">${esc(sec.g)}</div>${note}${body}</div>`;
   }).join('');
   dirty = {}; $('saveBar').hidden = true;
+  wireSettingsExtras();
   const gt = $('genTopic');
   if (gt) gt.onclick = () => { const a = new Uint8Array(20); crypto.getRandomValues(a); const t = 'fz' + Array.from(a, (x) => 'abcdefghijklmnopqrstuvwxyz'[x % 26]).join(''); const inp = f.querySelector('[data-k=ntfy_topic]'); inp.value = t; mark(inp); toast('New random topic: write it down or copy it into the ntfy app'); };
 }
@@ -571,8 +842,75 @@ function calHTML() {
   ${['cab', 'evap'].map((s) => `<div class="row" style="margin:8px 0"><button type="button" data-c="cal_ice" data-s="${s}">${s === 'cab' ? 'Cabinet' : 'Evap'} in ice water</button>
   <div style="display:flex;gap:6px;flex:1 1 200px"><input type="number" step="0.1" placeholder="°F" id="calv_${s}"><button type="button" data-c="cal_point" data-s="${s}" style="flex:none">Set</button></div>
   <button type="button" data-c="cal_reset" data-s="${s}" class="warn" style="flex:0 1 auto">Reset</button></div>`).join('')}
-  <div class="f wide"><label>Door sensor</label><div class="h">Close the door and tap "Closed", then open it wide and tap "Open". The switch points go between the two, with a gap so it can't flicker.</div></div>
-  <div class="row" style="margin:8px 0"><button type="button" data-c="cal_door_closed">Door is closed now</button><button type="button" data-c="cal_door_open">Door is open now</button></div>`;
+  <div class="f wide"><label>Door sensor</label><div class="h">Close the door and tap "Closed". Then hold the door open just a crack (the smallest gap you'd want it to catch) and tap "Barely ajar". It trips halfway between the two and slowly re-zeros itself while the door stays shut.</div></div>
+  <div class="row" style="margin:8px 0"><button type="button" data-c="cal_door_closed">Door is closed now</button><button type="button" data-c="cal_door_ajar">Door is barely ajar now</button></div>
+  <p class="muted small" id="doorLive" style="margin:0"></p>`;
+}
+function ecalHTML() {
+  const t0 = settingsCache.ecal_t0;
+  if (!t0) return `<div class="f wide"><label>Kill-A-Watt calibration</label><div class="h">Plug the freezer into a Kill-A-Watt, tap Start, and reset the meter's kWh. After a day or two (a defrost or two in there helps), type in its reading and it works out the power factor.</div></div>
+    <div class="row" style="margin:8px 0"><button type="button" data-c="ecal_start">Start calibration</button></div>`;
+  return `<div class="f wide"><label>Kill-A-Watt calibration running</label><div class="h" id="ecalInfo">Started ${esc(dayClock(t0 * 1000))}.</div></div>
+    <div class="row" style="margin:8px 0"><div style="display:flex;gap:6px;flex:2 1 220px"><input type="number" step="0.001" inputmode="decimal" placeholder="Kill-A-Watt kWh" id="ecalKwh"><button type="button" id="ecalApply" style="flex:none">Apply</button></div><button type="button" data-c="ecal_cancel" class="warn" style="flex:0 1 auto">Cancel</button></div>`;
+}
+function backupHTML() {
+  return `<div class="row" style="margin:10px 0 4px"><button type="button" id="bkDown">Download backup</button><button type="button" id="bkUp">Restore from file</button></div>
+    <input type="file" id="bkFile" accept=".json,application/json" hidden>`;
+}
+function otaHTML() {
+  return `<p class="muted small" style="margin:8px 0">Running ${esc(S ? S.fw : '')}. Pick the .bin from Arduino (Sketch → Export Compiled Binary). If the new firmware crashes or can't get on WiFi, it switches back to this one by itself.</p>
+    <div class="row"><input type="file" id="otaFile" accept=".bin"><button type="button" id="otaGo" class="pri">Install update</button></div>
+    <progress id="otaProg" value="0" max="100" hidden></progress><input type="password" id="otaPw" placeholder="Update password" autocomplete="current-password" style="margin-top:8px">`;
+}
+function download(name, obj) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], { type: 'application/json' }));
+  a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+function wireSettingsExtras() {
+  const bd = $('bkDown'), bu = $('bkUp'), bf = $('bkFile'), og = $('otaGo'), ea = $('ecalApply');
+  if (bd) bd.onclick = async () => { try { const o = await API.backup(); download('freezer-backup-' + new Date().toISOString().slice(0, 10) + '.json', o); } catch (e) { toast('Backup failed'); } };
+  if (bu) bu.onclick = () => bf.click();
+  if (bf) bf.onchange = async () => {
+    const f = bf.files[0]; if (!f) return;
+    try { const o = JSON.parse(await f.text()); const r = await API.restore(o); toast(r.msg); if (r.ok) loadSettings(); }
+    catch (e) { toast("Couldn't read that file"); }
+    bf.value = '';
+  };
+  if (og) og.onclick = async () => {
+    const f = $('otaFile').files[0], pw = $('otaPw').value;
+    if (!f) return toast('Pick the firmware .bin first');
+    if (!DEMO && !pw) return toast('Type the update password');
+    const pr = $('otaProg'); pr.hidden = false; pr.value = 0; og.disabled = true;
+    const r = await API.ota(f, pw, (p) => { pr.value = p; });
+    og.disabled = false; toast(r.msg || (r.ok ? 'Installed' : 'Failed'));
+    if (!r.ok) pr.hidden = true;
+  };
+  if (ea) ea.onclick = applyEcal;
+  updateEcalInfo();
+}
+async function updateEcalInfo() {
+  const el = $('ecalInfo'), t0 = settingsCache && settingsCache.ecal_t0;
+  if (!el || !t0 || !S) return;
+  const ago = S.time / 1000 - t0;
+  try {
+    const d = stamp(await API.history(ago, 0, 2000)), e = energyOf(d, ago, 0);
+    const kwh = (S.mains_v * S.pf * e.compAh + S.mains_v * e.heatAh) / 1000;
+    el.textContent = `Started ${dayClock(t0 * 1000)} (${durTxt(ago)} ago). Estimate so far: ${kwh.toFixed(3)} kWh. Type what the Kill-A-Watt shows.`;
+  } catch (e) {}
+}
+async function applyEcal() {
+  const v = Number($('ecalKwh').value), t0 = settingsCache.ecal_t0;
+  if (!(v > 0)) return toast('Type the Kill-A-Watt kWh reading');
+  const ago = S.time / 1000 - t0;
+  if (ago < 6 * 3600) return toast('Give it at least 6 hours (a day or two is better)');
+  const d = stamp(await API.history(ago, 0, 2000)), e = energyOf(d, ago, 0), V = S.mains_v || 120;
+  if (e.compAh <= 0) return toast('No compressor current recorded in that time');
+  const pf = (v * 1000 / V - e.heatAh) / e.compAh;
+  if (!(pf >= 0.3 && pf <= 1.0)) return toast(`That works out to a power factor of ${pf.toFixed(2)}, which doesn't make sense. Check the reading and that the meter was reset at the start`);
+  settingsCache = await API.saveSettings({ pf_comp: Math.round(pf * 1000) / 1000, ecal_t0: 0 });
+  renderSettings(); poll();
+  toast(`Calibrated: compressor power factor ${pf.toFixed(2)}`);
 }
 function testHTML() {
   return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. The compressor test waits out the 5-minute rest if it just ran.</p>
@@ -581,6 +919,7 @@ function testHTML() {
 function mark(inp) {
   const k = inp.dataset.k;
   let v = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' || inp.type === 'range' ? Number(inp.value) : inp.value.trim();
+  if (inp.type === 'password') { if (v) dirty[k] = v; else delete dirty[k]; $('saveBar').hidden = !Object.keys(dirty).length; return; }
   if (inp.type === 'range') inp.nextElementSibling.textContent = v + '%';
   if (v === settingsCache[k]) delete dirty[k]; else dirty[k] = v;
   $('saveBar').hidden = !Object.keys(dirty).length;
@@ -604,6 +943,7 @@ const FAULTS = [
   ['door_stuck_open', 'Door', [[0, 'Normal'], [1, 'Left open']]],
   ['door_sensor', 'Door sensor', [[0, 'OK'], [1, 'Wire broken']]],
   ['v5_sag', '5 V supply', [[0, 'OK'], [1, 'Sagging']]],
+  ['start_slow', 'Compressor starting', [[1, 'Normal'], [5, 'Hard starting (5× slower)']]],
 ];
 $('faultGrid').innerHTML = FAULTS.map(([k, l, opts]) => `<div><label for="f_${k}">${l}</label><select id="f_${k}" data-f="${k}">${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>`).join('');
 $('faultGrid').addEventListener('change', (e) => { const k = e.target.dataset.f; if (k) cmd('sim_fault', { k, v: Number(e.target.value) }); });
@@ -629,7 +969,12 @@ function renderSim() {
 document.body.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-c]'); if (!b) return;
   const c = b.dataset.c, s = b.dataset.s;
-  if ((c === 'sim_reset' || c === 'crash_test' || c === 'sim_crash' || c === 'bltest_stop') && !confirmTwice(b)) return;
+  if ((c === 'sim_reset' || c === 'crash_test' || c === 'sim_crash' || c === 'bltest_stop' || c === 'health_reset') && !confirmTwice(b)) return;
+  if (c === 'bltest_start' && Object.keys(dirty).length) {  // use what's on screen, not the last save
+    return API.saveSettings(dirty).then((r) => { settingsCache = r; renderSettings(); return cmd(c); }).catch(() => toast('Save failed'));
+  }
+  if (c === 'health_reset') return cmd(c).then(() => loadStarts());
+  if (c === 'ecal_start' || c === 'ecal_cancel') return cmd(c).then(() => loadSettings());
   if (c === 'bb_clear') { bbData = null; }
   if (c === 'cal_point') { const v = Number($('calv_' + s).value); if (!$('calv_' + s).value) return toast('Type the temperature first'); return cmd(c, { s, f: v }); }
   if (c === 'test_comp' || c === 'test_heat') return cmd(c, { s: 10 });
@@ -645,12 +990,11 @@ function confirmTwice(b) {
 $('bDefrost').onclick = () => cmd('defrost');
 $('bEndDefrost').onclick = () => cmd('end_defrost');
 document.querySelector('nav.tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) show(b.dataset.v); });
-$('rangeSeg').addEventListener('click', (e) => { const h = e.target.dataset.h; if (!h) return; histH = Number(h); document.querySelectorAll('#rangeSeg button').forEach((x) => x.classList.toggle('on', x === e.target)); loadHist(); });
 function show(v) {
   view = v;
   document.querySelectorAll('.view').forEach((x) => x.classList.toggle('on', x.id === 'v-' + v));
   document.querySelectorAll('nav.tabs button').forEach((x) => x.classList.toggle('on', x.dataset.v === v));
-  if (v === 'hist') loadHist();
+  if (v === 'hist') { loadHist(); loadOv(); }
   if (v === 'log') loadEvents();
   if (v === 'set' && !Object.keys(dirty).length) loadSettings();
   if (v === 'live') loadSpark();
@@ -666,9 +1010,13 @@ async function poll() {
     $('demoBar').hidden = !S.demo;
     $('simTab').hidden = !S.sim;
     renderLive(); renderSim();
+    const dl = $('doorLive');
+    if (dl) dl.textContent = S.hall_mv == null ? '' : `Live: ${S.hall_mv} mV${S.door_frac != null ? ` · ${S.door == 1 ? 'OPEN' : S.door == 0 ? 'closed' : 'not calibrated'} (${Math.round(S.door_frac * 100)}% of the ajar gap)` : ''}`;
     const now = Date.now(), fast = S.sim && S.speed >= 60;
     if (view === 'live' && now - lastSpark > (fast ? 2000 : 30000)) { lastSpark = now; loadSpark(); }
-    if (view === 'hist' && now - lastHist > (fast ? 3000 : 60000)) { lastHist = now; loadHist(); }
+    const histEvery = VIEW.b > 0 ? 300000 : (VIEW.a - VIEW.b) <= 3600 ? (fast ? 2000 : 5000) : (fast ? 3000 : 60000);
+    if (view === 'hist' && now - lastHist > histEvery) { lastHist = now; loadHist(); if (VIEW.b === 0) loadOv(); }
+    else if (view === 'hist') drawHist();
     if (view === 'log' && now - lastEv > (fast ? 2000 : 15000)) { lastEv = now; loadEvents(); }
   } catch (e) {
     $('connDot').classList.add('off'); $('connTxt').textContent = 'offline';

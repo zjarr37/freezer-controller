@@ -10,6 +10,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <functional>
+#include "../firmware/FreezerController/src/core/health.h"
+#include "../firmware/FreezerController/src/core/door.h"
 #include <string>
 #include <vector>
 
@@ -40,7 +42,7 @@ struct Stats {
   double first_alert_h[AL_COUNT];
   double last_clear_h[AL_COUNT];
   bool ever[AL_COUNT] = {};
-  int defrosts = 0, timeouts = 0;
+  int defrosts = 0, timeouts = 0, def_from_cool = 0;
   int min_off_violations = 0, interlock_violations = 0;
   double min_cab = 1e9, max_cab = -1e9;      // true cabinet temp, whole run
   double min_cab_after = 1e9, max_cab_after = -1e9;  // after the fault point
@@ -48,6 +50,8 @@ struct Stats {
   int restarts = 0;
   std::vector<double> defrost_wall_min;
   double test_end_h = -1;
+  int starts = 0, failed_starts = 0, slow_starts = 0, health_end = -1;
+  double first_start_ms = -1, last_start_ms = -1;
   int test_end_reason = 0;
 };
 
@@ -84,10 +88,12 @@ static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, con
   uint32_t prev_mask = 0;
   State prev_state = c.state();
   bool prev_comp = false;
-  double comp_off_at = -1e9;
+  double comp_off_at = -1e9, comp_on_at = 0;
   uint64_t defrost_start = 0;
   const uint64_t end_ms = (uint64_t)(sc.hours * 3600.0 * 1000.0);
   bool comp = false, heat = false;
+  StartMonitor sm;
+  double since_on = 0;
 
   for (uint64_t t = 0; t <= end_ms; t += 1000) {
     double h = t / 3600000.0;
@@ -106,6 +112,7 @@ static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, con
         c = Controller();
         c.s = saved_settings;
         c.begin(t, &saved);
+        sm = StartMonitor();  // (the firmware saves what it learned; sims keep it simple)
         st.restarts++;
         prev_comp = false;
       }
@@ -118,12 +125,32 @@ static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, con
       in.amps = m.readAmps();
       in.door = m.readDoor();
       in.v5 = m.readV5();
+      in.comp_health = (int8_t)sm.health();
       Outputs o = c.step(in);
       if (trace) {
         fprintf(trace, "%llu,%.17g,%.17g,%.17g,%.17g,%d,%.17g,%d,%d,%d,%u,%d\n", (unsigned long long)t,
                 in.cab_f, in.evap_f, in.backup_f, in.amps, (int)in.door, in.v5, o.comp, o.heater,
                 (int)c.state(), c.alertMask(), c.baselineTest() ? 1 : 0);
+        fseek(trace, -1, SEEK_CUR);
+        fprintf(trace, ",%d\n", (int)in.comp_health);
       }
+      // Start monitor at mains-cycle resolution for the first 31 s of each run.
+      if (o.comp && !comp) since_on = 0;
+      if (o.comp && since_on < 31) {
+        for (int k = 0; k < 60; k++) {
+          if (sm.sample(m.startAmps(since_on), true, 1.0 / 60)) {
+            const StartRec& r = sm.last();
+            st.starts++;
+            if (r.flags & SF_FAILED) st.failed_starts++;
+            if (r.flags & SF_SLOW) st.slow_starts++;
+            if (!(r.flags & SF_FAILED)) { if (st.first_start_ms < 0) st.first_start_ms = r.start_ms; st.last_start_ms = r.start_ms; }
+          }
+          since_on += 1.0 / 60;
+        }
+      } else if (!o.comp && comp) {
+        if (sm.sample(m.startAmps(since_on), false, 1.0 / 60) && (sm.last().flags & SF_FAILED)) { st.starts++; st.failed_starts++; }
+      } else if (o.comp) since_on += 1.0;
+      st.health_end = sm.health();
       comp = o.comp;
       heat = o.heater;
       if (comp && heat) st.interlock_violations++;
@@ -132,10 +159,16 @@ static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, con
         if (off_s < c.s.min_off_s - 1 && c.state() != ST_TEST) st.min_off_violations++;
       }
       if (!comp && prev_comp) comp_off_at = h;
+      if (comp && !prev_comp) comp_on_at = h;
       prev_comp = comp;
 
       State s = c.state();
       if (s == ST_DEFROST && prev_state != ST_DEFROST) defrost_start = t;
+      // Cutting a run short is only allowed once the defrost has waited its full cap.
+      if (s == ST_DEFROST && prev_state == ST_COOL && (h - comp_on_at) * 60.0 < c.s.defrost_wait_min - 0.1) {
+        st.def_from_cool++;
+        if (getenv("DBG")) fprintf(stderr, "defrost cut a run short at %.2f h\n", h);
+      }
       if (s == ST_DRIP && prev_state == ST_DEFROST) {
         st.defrosts++;
         double wall_min = (t - defrost_start) / 60000.0;
@@ -204,6 +237,38 @@ static Event act(double h, const std::string& label, std::function<void(FreezerM
   return {h, label, [fn](FreezerModel& m, Controller& c, Run&) { fn(m, c); }};
 }
 
+// Door detection checks (pure logic; the firmware uses the same class).
+static int doorSelfTest() {
+  int bad = 0;
+  auto chk = [&](bool ok, const char* what) { if (!ok) { printf("door_logic           FAIL  %s\n", what); bad++; } };
+  DoorSensor d;
+  const double C = 2700, A = 2600;  // closed, barely-ajar calibration (100 mV apart)
+  int st = 0;
+  for (int i = 0; i < 30; i++) st = d.update(C, C, A, 1);
+  chk(st == 0, "closed reading not closed");
+  for (int i = 0; i < 6; i++) st = d.update(2645, C, A, 1);
+  chk(st == 1, "a gap just past halfway didn't trip");
+  for (int i = 0; i < 6; i++) st = d.update(2662, C, A, 1);
+  chk(st == 1, "flickered in the hysteresis gap");
+  for (int i = 0; i < 6; i++) st = d.update(2680, C, A, 1);
+  chk(st == 0, "didn't release when closed again");
+  // Slow drift of 15 mV over 6 h while shut: stays closed, zero follows.
+  for (int i = 0; i < 6 * 3600; i++) st = d.update(2680 - 15.0 * i / (6 * 3600.0), C, A, 1);
+  chk(st == 0 && d.zero() < 2681, "auto-zero didn't follow drift");
+  // Same absolute reading that was 'closed-ish' before is now judged against the new zero.
+  for (int i = 0; i < 6; i++) st = d.update(2665 - 50, C, A, 1);
+  chk(st == 1, "didn't trip after drift");
+  // Drift is limited to a quarter of the span.
+  for (int i = 0; i < 6; i++) d.update(2700, C, A, 1);
+  for (int i = 0; i < 24 * 3600; i++) d.update(2600 + 30, C, A, 1);  // pretend a big shift
+  chk(d.zero() >= C - 25 - 0.01, "auto-zero went past its limit");
+  chk(d.update(3300, C, A, 1) == -2, "rail reading not a fault");
+  chk(d.update(2700, 0, A, 1) == -1, "uncalibrated not reported");
+  chk(DoorSensor::checkClosed(3000).msg[0] == 'S' && DoorSensor::checkClosed(3000).ok, "saturation warning missing");
+  if (!bad) printf("door_logic           PASS  trip/release, hysteresis, auto-zero + limit, faults\n");
+  return bad ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
   const char* only = argc > 1 ? argv[1] : nullptr;
   const char* outdir = "out";
@@ -219,6 +284,7 @@ int main(int argc, char** argv) {
       noSpuriousAlerts(s, r, {});
       r.check(s.defrosts >= 3, "expected at least 3 defrosts in 3 days");
       r.check(s.timeouts == 0, "a defrost hit the time limit");
+      r.check(s.def_from_cool == 0, "a defrost cut a cooling run short");
       r.check(s.max_frost < 1.6, "frost built up too far");
       r.check(s.min_cab > -6 && s.max_cab < 14, "cabinet temp out of the expected band");  // a door opening during defrost can reach ~12°F
     }});
@@ -303,6 +369,18 @@ int main(int argc, char** argv) {
       r.check(ever(s, "COMP_STALL"), "stall alert missing");
       r.check(!c.alert(AL_COMP_STALL), "stall alert didn't clear after recovery");
       r.check(s.max_cab_after < 16, "cabinet got too warm during the stall");
+      r.check(s.failed_starts >= 1 && ever(s, "COMP_START"), "start monitor missed the failed starts");
+    }});
+
+  scs.push_back({"hard_start", "Start relay going bad: starts take 5x longer from day 3", 96, noop,
+    {fault(48, "hard starting", [](Faults& f) { f.start_slow = 5; })}, 48,
+    [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(s.first_start_ms > 200 && s.first_start_ms < 700, "normal start time looks wrong");
+      r.check(s.last_start_ms > 1200, "slow starts not measured");
+      r.check(ever(s, "COMP_START") && s.health_end == 2, "hard starting not flagged");
+      r.check(firstAlert(s, "COMP_START") > 48 && firstAlert(s, "COMP_START") < 58, "hard-start alert timing off");
+      noSpuriousAlerts(s, r, {"COMP_START"});
     }});
 
   scs.push_back({"comp_relay_stuck", "Compressor relay welds shut on day 1", 36, noop,
@@ -439,7 +517,18 @@ int main(int argc, char** argv) {
       noSpuriousAlerts(s, r, {});
     }});
 
-  int failed = 0;
+  scs.push_back({"baseline_test_extend", "6 h test stretched to 20 h while running; loose warm limit", 60,
+    [](FreezerModel&, Controller& c) { c.s.bltest_max_h = 6; c.s.bltest_hi_f = 20; },
+    {act(30, "start baseline test", [](FreezerModel&, Controller& c) { c.cmdBaselineTest(true); }),
+     act(33, "change length to 20 h", [](FreezerModel&, Controller& c) { c.s.bltest_max_h = 20; })}, 30,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(s.test_end_reason == TE_LIMIT, "test didn't end on its (new) time limit");
+      r.check(s.test_end_h > 49.9 && s.test_end_h < 50.1, "new time limit not applied live");
+      noSpuriousAlerts(s, r, {});
+    }});
+
+  int failed = (only && strcmp(only, "door_logic")) ? 0 : doorSelfTest();
   for (auto& sc : scs) {
     if (only && sc.name != only && strcmp(only, "trace")) continue;
     Controller c;
@@ -496,6 +585,8 @@ int main(int argc, char** argv) {
            sc.name.c_str(), r.fails.empty() ? "PASS" : "FAIL", st.defrosts, avg_def, st.min_cab,
            st.max_cab, st.max_frost, c.baseline().on_s / 60, c.baseline().off_s / 60,
            c.baseline().cycles);
+    if (st.starts) printf("    starts %d (failed %d, slow %d), start time %.0f -> %.0f ms, health %s\n", st.starts,
+                          st.failed_starts, st.slow_starts, st.first_start_ms, st.last_start_ms, StartMonitor::healthName(st.health_end));
     for (int i = 0; i < AL_COUNT; i++)
       if (st.ever[i]) printf("    alert %-18s first at %.2f h\n", alertCode((Alert)i), st.first_alert_h[i]);
     for (auto& f : r.fails) printf("    !! %s\n", f.c_str());

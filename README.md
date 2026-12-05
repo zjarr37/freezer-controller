@@ -11,6 +11,12 @@ ESP32 replacement controller for a Whirlpool WZF34X16DW upright freezer, whose s
 - History up to a year: 1-minute detail for 2 days, 10-minute for 8 days, hourly for 3 months, daily for 2 years. The coarse tiers keep min/max bands, so short spikes still show up. There's also a 1-second view of the last hour (not kept across reboots).
 - Crash black box: the last 10 minutes at 1 s, plus the last 30 s at 10 Hz (current, 5 V rail, relay pins), and a snapshot of the tasks. It survives crashes, watchdog resets and brownouts, but not a full power cut. Three crashes in a row put it into safe mode (control only, no network) for 6 hours.
 - Each sensor has an "installed" checkbox, so you can run without the door, 5 V, backup or current sensors.
+- Defrost never cuts a cooling run short: when it comes due mid-run, it waits for the run to finish (up to 60 min), then defrosts while the cabinet is coldest.
+- Door detection sensitive enough for a barely-ajar door: calibrate "closed" and "barely ajar", it trips halfway, and the closed reading slowly re-zeros itself.
+- Zoomable history: pinch, drag or scroll; the finest data available for the window is fetched as you zoom. Energy (kWh, watts, cost, compressor vs heater) for whatever window you're looking at, with a Kill-A-Watt calibration.
+- Compressor start health: current measured every mains cycle; every start's surge time, peak and running current are logged and compared to what's normal for your compressor. Good / Watch / Bad, with an alert on failed or repeatedly slow starts.
+- Firmware updates over WiFi (password protected). A new version is on probation for 10 minutes and switches back to the old one if it crashes 3 times or can't get on WiFi.
+- Backups: download/restore in the app, plus a weekly file to your ntfy topic. No passwords or topic in the file.
 
 **Playable demo:** the same web app with a simulated freezer running in the browser (`dist/demo.html`).
 
@@ -30,10 +36,14 @@ ESP32 replacement controller for a Whirlpool WZF34X16DW upright freezer, whose s
 
 1. Install the **Arduino IDE** and the **esp32 by Espressif** boards package (version 3.x).
 2. Library Manager: install **Adafruit ST7735 and ST7789 Library** (pulls in Adafruit GFX), **OneWire**, and **DallasTemperature**. Skip the last two if you set `USE_DS18B20 0` in `config.h`.
-3. Board: **ESP32 Dev Module**. Partition scheme: **Default 4MB with spiffs** (history is saved there).
+3. Board: **ESP32 Dev Module**. Partition scheme: **Default 4MB with spiffs** (two app slots for WiFi updates, plus room for history). If the build says the sketch is too big, tell me rather than switching schemes: the bigger-app schemes leave too little room for the history files.
 4. Open `firmware/FreezerController/FreezerController.ino`, check `config.h`, upload.
 
-The firmware has been type-checked but never compiled against the real ESP32 core, so expect a fix or two on the first build. Paste me the error text.
+The firmware has been type-checked but never compiled against the real ESP32 core, so expect a fix or two on the first build. Paste me the error text. The continuous-ADC sampler (`USE_ADC_DMA` in `config.h`) is the newest and least proven part: if current readings look wrong, set it to 0 to fall back to the older method (start monitoring then runs at 0.1 s resolution).
+
+## Updating over WiFi
+
+Set an update password in *Settings → Firmware update*. In Arduino, *Sketch → Export Compiled Binary*, then pick the `.bin` in that same section and tap Install. Settings are stored by name, so new versions keep them.
 
 ## Bring-up, one stage at a time
 
@@ -82,11 +92,11 @@ If the board stops checking in (power out, crash, WiFi down), healthchecks alert
 
 ## Phone commands
 
-Send these to your command topic: `status`, `defrost`, `end defrost`, `set <°F>`, `test` (baseline test summary), `end test`, `help`.
+Send these to your command topic: `status` (includes compressor start health if it's not Good), `defrost`, `end defrost`, `set <°F>`, `test` (baseline test summary), `end test`, `help`.
 
 ## Memory use
 
-History takes about 100 KB of RAM and is saved to flash hourly (so a power cut loses at most the last hour of fine detail). The black box uses about 5 KB of RTC-retained RAM, which isn't worn by rewriting.
+History takes about 115 KB of RAM and the start log about 13 KB; both are saved to flash hourly (so a power cut loses at most the last hour of fine detail, which shows as a gap). The black box uses about 5 KB of RTC-retained RAM, which isn't worn by rewriting. Big web replies (history, events, black box) are streamed in small pieces so memory doesn't fragment over weeks.
 
 ## Calibration
 
@@ -101,7 +111,7 @@ python3 plot.py                 # graphs into sim/out/png
 ./host_sim trace && node crosscheck.js   # confirms web/engine.js matches the C++ core
 ```
 
-Scenarios: normal running, 95°F garage, cabinet sensor failure (with and without backup), drifting sensor, evap sensor failure, evap sensor not fitted, door left open, door sensor fault, long door opening on the fallback pattern, 5 V sag, baseline test (a week, a bail-out, a time limit), burned-out heater, dead compressor, stalling compressor, welded relays, dead current sensor, power cut mid-defrost, and a no-defrost run that recreates the old board's failure.
+Plus door-detection logic checks (trip/release, hysteresis, auto-zero and its limit, faults). Scenarios: normal running (checks a defrost never cuts a run short), hard-starting compressor, 95°F garage, cabinet sensor failure (with and without backup), drifting sensor, evap sensor failure, evap sensor not fitted, door left open, door sensor fault, long door opening on the fallback pattern, 5 V sag, baseline test (a week, a bail-out, a time limit), burned-out heater, dead compressor, stalling compressor, welded relays, dead current sensor, power cut mid-defrost, and a no-defrost run that recreates the old board's failure.
 
 ## Changing the web app
 

@@ -4,7 +4,7 @@
 //  Jobs that run side by side:
 //    control task (core 1, high priority)  sensors -> control core -> relays,
 //                                          once a second, hardware watchdog
-//    sampler task (core 0)                 current + 5 V, 10x a second
+//    sampler task (core 0)                 current every mains cycle, analog inputs
 //    loop()       (core 1, low priority)   web app, display, saving to flash
 //    net task     (core 0)                 ntfy alerts/commands, heartbeat
 //  If anything network-related hangs, the control task doesn't notice.
@@ -122,6 +122,8 @@ static void controlTask(void*) {
 
   TickType_t last = xTaskGetTickCount();
   fc::Persist simSaved = ctl.persist();
+  double simSinceOn = 99;
+  bool simPrevComp = false;
   uint64_t outageUntil = 0, outageStart = 0;
   bool stableMarked = false;
 
@@ -169,6 +171,13 @@ static void controlTask(void*) {
         in.amps = model.readAmps();
         in.door = model.readDoor();
         in.v5 = model.readV5();
+        // Start monitor at mains-cycle resolution, like the real sampler feeds it.
+        if (o.comp && !simPrevComp) simSinceOn = 0;
+        if (o.comp && simSinceOn < 31) {
+          for (int k = 0; k < 60; k++) { startsFeed(model.startAmps(simSinceOn), true, 1.0 / 60); simSinceOn += 1.0 / 60; }
+        } else if (!o.comp && simPrevComp) startsFeed(model.startAmps(simSinceOn), false, 1.0 / 60);
+        simPrevComp = o.comp;
+        in.comp_health = startsHealth();
         ctl.step(in);
         afterStep(in, simMs, false);
         if (simMs % 600000 == 0) simSaved = ctl.persist();
@@ -190,6 +199,7 @@ static void controlTask(void*) {
 
     if (persistDue) { persistDue = false; savePersist(); }
     if (!stableMarked && uptimeMs() > 30ULL * 60 * 1000) { stableMarked = true; bbStable(); }
+    otaTick();
     vTaskDelayUntil(&last, pdMS_TO_TICKS(1000));
   }
 }
@@ -203,10 +213,12 @@ void setup() {
 
   storageBegin();
   bbBoot(resetReason);  // before anything writes the black box
+  otaBootCheck();       // a fresh update that keeps crashing goes back to the old firmware
   safeMode = bbStreak() >= SAFE_MODE_CRASHES;
-  bool histOk = histBegin();
+  bool histOk = histBegin() && startsBegin();
   loadSettings();
   histLoad();
+  startsLoad();
   loadEvents();
   simActive = net.sim_mode;
 
@@ -238,11 +250,19 @@ void loop() {
   static uint32_t lastDisp = 0;
   if (millis() - lastDisp >= 1000) { lastDisp = millis(); displayUpdate(); }
 
+  // History waits for the clock so the time the board was off can be filled in.
+  if (!histSynced()) {
+    if (simActive) histTimeSync(0);
+    else if (timeValid()) histTimeSync(nowEpoch());
+    else if (millis() > 120000) histTimeSync(0);  // no clock (no WiFi): carry on without
+  }
+
   static uint32_t lastHistSave = millis();
   if (historyDirty && millis() - lastHistSave > 3600000UL) {
     lastHistSave = millis();
     historyDirty = false;
     histSave();
+    startsSave();
     saveEvents();
   }
 
@@ -261,6 +281,7 @@ void loop() {
     hwAllOff();
     savePersist();
     histSave();
+    startsSave();
     saveEvents();
     ESP.restart();
   }

@@ -24,18 +24,22 @@ static bool getBlob(const char* key, T& out) {
   return prefs.getBytes(key, &out, sizeof(T)) == sizeof(T);
 }
 
+// Settings are stored as JSON by name, so a firmware update that adds a
+// setting keeps all the old ones (a raw struct would reset on any change).
 void loadSettings() {
-  fc::Settings s;
-  if (getBlob("core2", s)) ctl.s = s;
-  NetSettings n;
-  if (getBlob("net", n)) net = n;
+  if (prefs.isKey("cfg")) settingsFromJson(prefs.getString("cfg", "{}"));
+  else {  // older firmware stored raw structs
+    fc::Settings s;
+    if (getBlob("core2", s)) ctl.s = s;
+  }
   CalData c;
   if (getBlob("cal2", c)) cal = c;
 }
 
 void saveSettings() {
-  prefs.putBytes("core2", &ctl.s, sizeof(ctl.s));
-  prefs.putBytes("net", &net, sizeof(net));
+  StringOut o;
+  settingsToJson(o, true);
+  prefs.putString("cfg", o.s);
   prefs.putBytes("cal2", &cal, sizeof(cal));
 }
 

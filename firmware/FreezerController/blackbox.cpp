@@ -137,35 +137,36 @@ void bbSnapshot() {
     n.stack_free[i] = tasks[i] ? (uint16_t)uxTaskGetStackHighWaterMark(tasks[i]) : 0;
 }
 
-static void arr(String& s, const char* k, int n, int head, int len, std::function<String(int)> f, bool comma = true) {
-  s += '"'; s += k; s += "\":[";
+static void arr(JsonOut& o, const char* k, int n, int head, int len, std::function<String(int)> f, bool comma = true) {
+  o.str("\""); o.str(k); o.str("\":[");
   int start = (head - n + len) % len;
-  for (int i = 0; i < n; i++) { if (i) s += ','; s += f((start + i) % len); }
-  s += ']';
-  if (comma) s += ',';
+  for (int i = 0; i < n; i++) { if (i) o.str(","); o.str(f((start + i) % len).c_str()); }
+  o.str("]");
+  if (comma) o.str(",");
 }
 
-String bbJson() {
-  if (!last) return "{\"have\":false}";
+// Streamed in pieces (the 10 minutes of seconds would be ~14 KB as one string).
+void bbJson(JsonOut& o) {
+  if (!last) { o.str("{\"have\":false}"); return; }
   const BlackBox& b = *last;
   const BBSnap& n = b.snap;
-  String s;
-  s.reserve(14000);
-  s = "{\"have\":true,\"reason\":\"" + String(lastReason) + "\",\"t\":" +
+  String h = "{\"have\":true,\"reason\":\"" + String(lastReason) + "\",\"t\":" +
       (n.epoch ? String((double)n.epoch * 1000.0, 0) : String("0")) + ",\"s\":{";
+  o.str(h.c_str());
   auto T = [](int16_t v) { return v == INT16_MIN ? String("null") : String(v / 10.0, 1); };
-  arr(s, "cab", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return T(b.s[i].cab10); });
-  arr(s, "evap", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return T(b.s[i].evap10); });
-  arr(s, "amps", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return b.s[i].amps20 == 255 ? String("null") : String(b.s[i].amps20 / 20.0, 2); });
-  arr(s, "st", b.sec_count, b.sec_head, BB_SEC, [&](int i) { int st = b.s[i].bits >> 5; return String(st == 7 ? 9 : st); });
-  arr(s, "comp", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return String(b.s[i].bits & 1); });
-  arr(s, "heat", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return String((b.s[i].bits >> 1) & 1); });
-  arr(s, "door", b.sec_count, b.sec_head, BB_SEC, [&](int i) { int d = (b.s[i].bits >> 3) & 3; return String(d == 2 ? -1 : d); }, false);
-  s += "},\"f\":{";
-  arr(s, "amps", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return b.f[i].amps20 == 255 ? String("null") : String(b.f[i].amps20 / 20.0, 2); });
-  arr(s, "v5", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return b.f[i].v5 ? String(b.f[i].v5 * 0.025, 2) : String("null"); });
-  arr(s, "comp", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return String(b.f[i].bits & 1); });
-  arr(s, "heat", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return String((b.f[i].bits >> 1) & 1); }, false);
+  arr(o, "cab", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return T(b.s[i].cab10); });
+  arr(o, "evap", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return T(b.s[i].evap10); });
+  arr(o, "amps", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return b.s[i].amps20 == 255 ? String("null") : String(b.s[i].amps20 / 20.0, 2); });
+  arr(o, "st", b.sec_count, b.sec_head, BB_SEC, [&](int i) { int st = b.s[i].bits >> 5; return String(st == 7 ? 9 : st); });
+  arr(o, "comp", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return String(b.s[i].bits & 1); });
+  arr(o, "heat", b.sec_count, b.sec_head, BB_SEC, [&](int i) { return String((b.s[i].bits >> 1) & 1); });
+  arr(o, "door", b.sec_count, b.sec_head, BB_SEC, [&](int i) { int d = (b.s[i].bits >> 3) & 3; return String(d == 2 ? -1 : d); }, false);
+  o.str("},\"f\":{");
+  arr(o, "amps", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return b.f[i].amps20 == 255 ? String("null") : String(b.f[i].amps20 / 20.0, 2); });
+  arr(o, "v5", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return b.f[i].v5 ? String(b.f[i].v5 * 0.025, 2) : String("null"); });
+  arr(o, "comp", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return String(b.f[i].bits & 1); });
+  arr(o, "heat", b.fast_count, b.fast_head, BB_FAST, [&](int i) { return String((b.f[i].bits >> 1) & 1); }, false);
+  String s;
   s += "},\"snap\":{";
 
   static const char* TN[TK_COUNT] = {"control", "network", "web/display", "sampler"};
@@ -194,5 +195,5 @@ String bbJson() {
        ",\"net\":" + String(n.stack_free[1] / 1024.0, 1) + ",\"loop\":" + String(n.stack_free[2] / 1024.0, 1) +
        ",\"sampler\":" + String(n.stack_free[3] / 1024.0, 1) + "},\"rssi\":" + String(n.rssi) +
        ",\"test\":" + String(n.test ? "true" : "false") + ",\"fw\":\"" FW_VERSION "\"}}";
-  return s;
+  o.str(s.c_str());
 }

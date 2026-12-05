@@ -32,6 +32,7 @@ struct Faults {
   uint8_t door_sensor = SF_OK;  // SF_OK / SF_OPEN (reads as a fault)
   bool door_stuck_open = false; // door left open
   bool v5_sag = false;          // 5 V supply sagging
+  double start_slow = 1.0;      // >1 = hard starting (start relay / capacitor going)
 };
 
 class FreezerModel {
@@ -53,6 +54,8 @@ class FreezerModel {
   double readAmps() const { return r_amps_; }
   int8_t readDoor() const { return r_door_; }
   double readV5() const { return r_v5_; }
+  // Per-mains-cycle current during a compressor start, t s after the relay closed.
+  double startAmps(double t);
   bool doorIsOpen() const { return door_s_ > 0 || f.door_stuck_open; }
 
   bool compRunning() const { return comp_run_; }
@@ -60,7 +63,7 @@ class FreezerModel {
 
  private:
   double noise(double amp);
-  uint32_t rng_ = 12345;
+  uint32_t rng_ = 12345, rng2_ = 777;  // rng2_: start profiles, so they don't shift the main run
   bool comp_run_ = false, heat_on_ = false;
   double comp_run_s_ = 0, door_s_ = 0, next_door_s_ = 14400;
   double stuck_cab_ = 0;

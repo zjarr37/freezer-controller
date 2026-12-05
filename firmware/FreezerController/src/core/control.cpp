@@ -11,7 +11,7 @@ static const char* const ALERT_CODES[AL_COUNT] = {
     "FALLBACK",        "WARM",           "NOT_COOLING",        "LONG_RUN",
     "DEFROST_TIMEOUT", "HEATER_NO_CURRENT", "HEATER_STUCK",    "COMP_NO_CURRENT",
     "COMP_STUCK",      "COMP_STALL",     "CURRENT_SENSOR",     "DOOR_OPEN",
-    "SENSOR_DOOR",     "SUPPLY_LOW"};
+    "SENSOR_DOOR",     "SUPPLY_LOW",     "COMP_START"};
 
 static const char* const ALERT_TEXT[AL_COUNT] = {
     "Cabinet sensor fault",
@@ -31,7 +31,8 @@ static const char* const ALERT_TEXT[AL_COUNT] = {
     "Current sensor not reading",
     "Door left open",
     "Door sensor fault",
-    "5 V supply low"};
+    "5 V supply low",
+    "Compressor hard starting"};
 
 const char* alertCode(Alert a) { return a < AL_COUNT ? ALERT_CODES[a] : "?"; }
 const char* alertText(Alert a) { return a < AL_COUNT ? ALERT_TEXT[a] : "?"; }
@@ -63,7 +64,7 @@ void Controller::begin(uint64_t now_ms, const Persist* restore) {
 void Controller::enter(State st) {
   state_ = st;
   state_since_ = now_;
-  if (st == ST_DEFROST) heat_on_s_ = 0;
+  if (st == ST_DEFROST) { heat_on_s_ = 0; due_wait_s_ = 0; }
   if (st == ST_COOL) { run_mark_ = false; nc_checked_ = false; run_start_t_ = NAN; }
   if (st == ST_IDLE) idle_door_s_ = 0;
 }
@@ -307,6 +308,7 @@ void Controller::updateTest(double dt) {
   if (!t.active) return;
   const double hi = s.setpoint_f + s.diff_f / 2, lo = s.setpoint_f - s.diff_f / 2;
   t.elapsed_s += dt;
+  t.limit_s = s.bltest_max_h > 0 ? s.bltest_max_h * 3600.0 : 0;  // follows the setting live
   if (cab_ok_) {
     t.t_sum += cab_ * dt;
     t.t_time += dt;
@@ -318,7 +320,8 @@ void Controller::updateTest(double dt) {
   if (state_ == ST_DEFROST && evap_ok_ && evap_ > t.cur_peak) t.cur_peak = evap_;
 
   if (alerts_[AL_SENSOR_CAB]) { endTest(TE_SENSOR); return; }
-  bool defr = state_ == ST_DEFROST || state_ == ST_DRIP;
+  bool defr = state_ == ST_DEFROST || state_ == ST_DRIP ||
+              (drip_end_ && (now_ - drip_end_) < s.bltest_grace_min * 60000ULL);  // still recovering
   bt_warm_s_ = (cab_ok_ && !defr && cab_ > s.setpoint_f + s.bltest_hi_f) ? bt_warm_s_ + dt : 0;
   bt_cold_s_ = (cab_ok_ && cab_ < s.setpoint_f - s.bltest_lo_f) ? bt_cold_s_ + dt : 0;
   if (bt_warm_s_ >= 600) { endTest(TE_WARM); return; }
@@ -382,6 +385,7 @@ Outputs Controller::step(const Inputs& in) {
 
   updateCurrent(in, dt);
   updateDoorSupply(in, dt);
+  alerts_[AL_COMP_START] = s.current_sensor && in.comp_health == 2;
   updateTempAlarms(dt);
   updateTest(dt);
 
@@ -411,7 +415,13 @@ Outputs Controller::step(const Inputs& in) {
       double on = (now_ - comp_on_since_) / 1000.0;
       p_.run_since_defrost_s += dt;
       if (stalled_) { stalled_ = false; count_next_off_ = false; enter(ST_IDLE); break; }
-      if (force_defrost_ || defrostDue()) { count_next_off_ = false; enter(ST_DEFROST); break; }
+      if (force_defrost_) { count_next_off_ = false; enter(ST_DEFROST); break; }
+      // Due mid-run: let the run finish normally (cabinet is coldest right after),
+      // then IDLE starts the defrost. Cap the wait in case the run never ends.
+      if (defrostDue()) {
+        due_wait_s_ += dt;
+        if (due_wait_s_ >= s.defrost_wait_min * 60.0) { count_next_off_ = false; enter(ST_DEFROST); break; }
+      }
       bool stop = (src_ != SRC_BASELINE) ? !demand_ : (on >= fb_on);
       if (stop && on >= s.min_on_s) {
         if (src_ != SRC_BASELINE) {
@@ -419,7 +429,7 @@ Outputs Controller::step(const Inputs& in) {
           alerts_[AL_NOT_COOLING] = false;
           alerts_[AL_LONG_RUN] = false;
         }
-        count_next_off_ = (src_ != SRC_BASELINE);
+        count_next_off_ = (src_ != SRC_BASELINE) && !defrostDue();
         enter(ST_IDLE);
       }
       break;
@@ -457,7 +467,7 @@ Outputs Controller::step(const Inputs& in) {
     }
 
     case ST_DRIP:
-      if (ss >= s.drip_min * 60) enter(ST_IDLE);
+      if (ss >= s.drip_min * 60) { drip_end_ = now_; enter(ST_IDLE); }
       break;
 
     default:

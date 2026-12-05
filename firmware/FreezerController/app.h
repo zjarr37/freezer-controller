@@ -5,6 +5,7 @@
 #include "src/core/control.h"
 #include "src/core/model.h"
 #include "src/core/thermistor.h"
+#include "src/core/health.h"
 
 struct NetSettings {
   char ntfy_topic[64] = "";
@@ -15,12 +16,14 @@ struct NetSettings {
   double div_r = DIV_R_DEFAULT;
   bool sim_mode = START_IN_SIM_MODE;
   uint32_t sim_speed = 60;
+  char ota_pw[33] = "";        // firmware update password (blank = updates off)
+  bool backup_ntfy = true;     // weekly settings backup to the ntfy topic
 };
 
 struct CalData {
   fc::ThermCal cab, evap;
   double cab_ice_r = 0, evap_ice_r = 0;  // resistance recorded at 32°F, for 2-point fits
-  double door_closed_mv = 0, door_open_mv = 0;  // hall sensor calibration (0 = not done)
+  double door_closed_mv = 0, door_ajar_mv = 0;  // hall sensor: closed, and held barely ajar (0 = not done)
 };
 
 enum EvKind : uint8_t { EV_INFO = 0, EV_STATE, EV_ALERT, EV_CLEAR };
@@ -42,6 +45,7 @@ struct Live {
   double cab = NAN, evap = NAN, bak = NAN, amps = NAN, v5 = NAN;
   int8_t door = -1;
   double cab_r = NAN, evap_r = NAN, hall_mv = NAN;  // raw values for calibration
+  double door_frac = NAN;  // 0 = closed, 1 = the calibrated "barely ajar" gap
 };
 
 // One sample per second, fed to the history and the black box.
@@ -74,6 +78,23 @@ extern char ipStr[16];
 extern uint64_t simMs;
 extern volatile bool historyDirty, restartReq;
 
+// Streams JSON out in small pieces, so big answers never need one big String.
+struct JsonOut {
+  virtual void write(const char* s, size_t n) = 0;
+  virtual ~JsonOut() {}
+  void str(const char* s) { write(s, strlen(s)); }
+  void num(double v, int dec) {
+    if (isnan(v) || isinf(v)) { str("null"); return; }
+    char b[24];
+    int n = snprintf(b, sizeof b, "%.*f", dec, v);
+    write(b, n);
+  }
+};
+struct StringOut : JsonOut {
+  String s;
+  void write(const char* p, size_t n) override { s.concat(p, n); }
+};
+
 // Recursive, so helpers like addEvent() can lock even when the caller already has.
 struct Lock {
   Lock() { xSemaphoreTakeRecursive(g_lock, portMAX_DELAY); }
@@ -98,7 +119,9 @@ void addEvent(uint8_t kind, const char* fmt, ...);
 // history.cpp
 bool histBegin();                 // allocates ~100 KB
 void histAdd(const Sample& s);    // once a second (lock held)
-String histJson(double hours);    // /api/history
+void histQuery(double a_ago, double b_ago, int n, JsonOut& o);  // /api/history (window in seconds ago)
+void histTimeSync(uint32_t epoch); // once the clock is known (0 = never): fills the off-time gap
+bool histSynced();
 int histDoors24h();
 void histSave();
 void histLoad();
@@ -112,12 +135,24 @@ void bbBeat(TaskId t);            // task heartbeat
 void bbNet(NetAct a);             // network activity marker
 void bbStable();                  // called once uptime passes 30 min
 bool bbHave();
-String bbJson();
+void bbJson(JsonOut& o);       // streamed
 void bbClear();
 uint8_t bbStreak();
 bool bbRecovered();               // true once after leaving safe mode
 void bbLeaveSafeMode();
 void bbRegisterTask(TaskId t, TaskHandle_t h);
+
+// starts.cpp (compressor start monitor log)
+bool startsBegin();
+void startsFeed(double amps, bool relay, double dt);  // every mains cycle (sampler task)
+int8_t startsHealth();            // -1 learning, 0 good, 1 watch, 2 bad
+void startsReset();
+void startsStateJson(JsonOut& o);
+void startsJson(JsonOut& o);      // /api/starts
+void startsLearnJson(JsonOut& o); // for the backup
+void startsRestoreLearn(const fc::HealthLearn& L);
+void startsSave();
+void startsLoad();
 
 // hardware.cpp
 void hwBegin();
@@ -126,6 +161,7 @@ void hwRead(fc::Inputs& in);
 void hwRelays(bool comp, bool heat);
 void hwAllOff();
 void hwSimAmps(double a);         // sim mode: feed the sampler a modelled current
+bool hwFastAdc();                 // continuous ADC running (60 Hz current)
 
 // display.cpp
 void displayBegin();
@@ -137,3 +173,9 @@ void netBegin();
 void netLoop();
 void notify(const char* title, const char* body, uint8_t prio, const char* tags);
 String testSummary(const fc::TestStats& t);
+void settingsToJson(JsonOut& o, bool secrets);  // by name, so new firmware keeps old settings
+void settingsFromJson(const String& body);     // no save, no events
+// ota.cpp
+void otaBootCheck();              // early in setup(): roll back a new firmware that keeps crashing
+void otaTick();                   // once a second: confirm good after 10 min with WiFi, or roll back
+void otaSetPending();             // after a successful upload

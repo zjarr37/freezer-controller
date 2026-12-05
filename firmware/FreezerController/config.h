@@ -47,6 +47,10 @@
 #define ACS_MV_PER_A     185.0    // ACS712-05B
 #define ACS_DIV_RATIO    1.5      // 10k (top) / 20k (bottom) divider: pin mV x 1.5
 #define V5_DIV_RATIO     2.0      // 10k / 10k divider on the 5 V monitor
+// Continuous ADC sampling (DMA): current measured every mains cycle (60/s), which
+// the compressor start monitor needs. Set to 0 to fall back to the older
+// 10-readings-a-second method if the continuous driver gives trouble.
+#define USE_ADC_DMA      1
 
 // ---- Crash protection ---------------------------------------------------------
 #define SAFE_MODE_CRASHES  3      // this many crashes in a row -> safe mode (network off)
@@ -63,4 +67,4 @@
 #define NTFY_POLL_S     20                  // how often to check for phone commands
 #define HEARTBEAT_S     300                 // healthchecks.io ping interval
 
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.2.0"

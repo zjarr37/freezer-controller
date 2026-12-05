@@ -17,7 +17,18 @@
 
   function newAcc() {
     return { n: 0, cab: 0, cabn: 0, cmin: Infinity, cmax: -Infinity, evap: 0, evapn: 0, emax: -Infinity,
-      amps: -1, comp: 0, doors: 0, flags: 0, st: 0 };
+      amps: -1, an: 0, ac: 0, ah: 0, comp: 0, doors: 0, flags: 0, st: 0 };
+  }
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+
+  // Point form shared by all tiers (same fields the firmware merges).
+  function secPoint(x, prev) {
+    const out = x.outage;
+    return { cab: x.cab, cab_min: x.cab, cab_max: x.cab, evap: x.evap, evap_max: x.evap, amps: x.amps,
+      duty: x.comp ? 100 : 0, doors: (x.door === 1 && !(prev && prev.door === 1)) ? 1 : 0,
+      flags: (x.test ? 4 : 0) | (x.door === 1 ? 8 : 0) | (out ? 2 : 0) | (x.st === FC.ST.DEFROST ? 1 : 0),
+      st: out ? 9 : x.st, ac: x.amps == null ? null : (x.comp ? x.amps : 0), ah: x.amps == null ? null : (x.heat ? x.amps : 0) };
   }
 
   class History {
@@ -30,57 +41,91 @@
         a.n++;
         if (x.cab != null) { a.cab += x.cab; a.cabn++; a.cmin = Math.min(a.cmin, x.cab); a.cmax = Math.max(a.cmax, x.cab); }
         if (x.evap != null) { a.evap += x.evap; a.evapn++; a.emax = Math.max(a.emax, x.evap); }
-        if (x.amps != null) a.amps = Math.max(a.amps, x.amps);
+        if (x.amps != null) { a.amps = Math.max(a.amps, x.amps); a.an++; if (x.comp) a.ac += x.amps; if (x.heat) a.ah += x.amps; }
         if (x.comp) a.comp++;
         a.doors += x.doorEdge || 0;
         a.flags |= (x.st === FC.ST.DEFROST ? 1 : 0) | (x.outage ? 2 : 0) | (x.test ? 4 : 0) | (x.door === 1 ? 8 : 0);
         a.st = x.outage ? 9 : x.st;
         if (++T.t >= T.period) {
           T.t = 0;
-          const r2 = (v) => Math.round(v * 100) / 100;
           T.pts.push({
             cab: a.cabn ? r2(a.cab / a.cabn) : null, cab_min: a.cabn ? r2(a.cmin) : null, cab_max: a.cabn ? r2(a.cmax) : null,
             evap: a.evapn ? r2(a.evap / a.evapn) : null, evap_max: a.evapn ? r2(a.emax) : null,
-            amps: a.amps >= 0 ? r2(a.amps) : null, duty: Math.round(100 * a.comp / a.n), doors: a.doors, flags: a.flags, st: a.st,
+            amps: a.amps >= 0 ? r2(a.amps) : null, duty: Math.round(100 * a.comp / a.n), doors: a.doors, flags: a.flags,
+            st: T.minmax ? ((a.flags & 2) ? 9 : (a.flags & 1) ? 3 : 1) : a.st,
+            ac: a.an ? Math.round(a.ac / a.an * 50) / 50 : null, ah: a.an ? Math.round(a.ah / a.an * 50) / 50 : null,
           });
           if (T.pts.length > T.len) T.pts.shift();
           T.acc = newAcc();
         }
       }
     }
-    // Same answer shape as the firmware's /api/history: pick a tier, merge to <= 600 points.
-    query(h) {
-      if (h <= 1) {
-        const src = this.sec;
-        const step = Math.max(1, Math.ceil(src.length / 600));
-        const out = { tier: 'sec', step, cab: [], cab_min: null, cab_max: null, evap: [], evap_max: null, amps: [], duty: [], doors: [], flags: [], st: [] };
-        for (let i = 0; i < src.length; i += step) {
-          const x = src[i];
-          out.cab.push(x.cab); out.evap.push(x.evap); out.amps.push(x.amps); out.duty.push(x.comp ? 100 : 0);
-          out.doors.push(x.doorEdge || 0); out.flags.push((x.test ? 4 : 0) | (x.door === 1 ? 8 : 0) | (x.outage ? 2 : 0)); out.st.push(x.outage ? 9 : x.st);
-        }
-        return out;
+    // Same answer as the firmware's /api/history?a=&b=&n=: window in seconds ago,
+    // finest tier that reaches back to a, merged to <= n points.
+    query(a, b = 0, n = 600) {
+      n = Math.max(10, Math.min(2000, n)); b = Math.max(0, b); a = Math.max(a, b + 1);
+      const tiers = [{ name: 'sec', period: 1, phase: 0, pts: this.sec, isSec: true }].concat(this.tiers.map((T) => ({ name: T.name, period: T.period, phase: T.t, pts: T.pts, minmax: T.minmax })));
+      let T = tiers[tiers.length - 1];
+      for (const t of tiers) if (t.pts.length && t.phase + t.pts.length * t.period >= a) { T = t; break; }
+      const cnt0 = T.pts.length, P = T.period;
+      let iOld = 0, iNew = -1;
+      if (cnt0) {
+        iOld = Math.max(0, cnt0 - 1 - Math.floor((a - T.phase) / P));
+        iNew = Math.min(cnt0 - 1, cnt0 - 1 - Math.floor(Math.max(0, b - T.phase) / P));
       }
-      const T = h <= 48 ? this.tiers[0] : h <= 192 ? this.tiers[1] : h <= 2208 ? this.tiers[2] : this.tiers[3];
-      const want = Math.min(T.pts.length, Math.ceil(h * 3600 / T.period));
-      const src = T.pts.slice(T.pts.length - want);
-      const step = Math.max(1, Math.ceil(src.length / 600));
-      const out = { tier: T.name, step: step * T.period, cab: [], cab_min: T.minmax ? [] : null, cab_max: T.minmax ? [] : null,
-        evap: [], evap_max: T.minmax ? [] : null, amps: [], duty: [], doors: [], flags: [], st: [] };
-      for (let i = 0; i < src.length; i += step) {
-        const seg = src.slice(i, i + step);
-        const vals = (k) => seg.map((x) => x[k]).filter((v) => v != null);
-        const avg = (k) => { const v = vals(k); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length * 100) / 100 : null; };
-        const mx = (k) => { const v = vals(k); return v.length ? Math.max(...v) : null; };
-        const mn = (k) => { const v = vals(k); return v.length ? Math.min(...v) : null; };
-        out.cab.push(avg('cab')); out.evap.push(avg('evap')); out.amps.push(mx('amps')); out.duty.push(avg('duty'));
-        if (T.minmax) { out.cab_min.push(mn('cab_min')); out.cab_max.push(mx('cab_max')); out.evap_max.push(mx('evap_max')); }
-        out.doors.push(seg.reduce((a, x) => a + x.doors, 0)); out.flags.push(seg.reduce((a, x) => a | x.flags, 0));
-        out.st.push(seg[seg.length - 1].st);
+      const cnt = Math.max(0, iNew - iOld + 1);
+      const k = cnt > n ? Math.ceil(cnt / n) : 1, nb = cnt ? Math.ceil(cnt / k) : 0;
+      const mm = !!T.minmax || k > 1;
+      const out = { tier: T.name, step: k * P, ago: T.phase + (cnt0 - 1 - iOld - (k - 1) / 2 + 0.5) * P, n: nb,
+        cab: [], cab_min: mm ? [] : null, cab_max: mm ? [] : null, evap: [], evap_max: mm ? [] : null,
+        amps: [], duty: [], doors: [], flags: [], st: [], ac: [], ah: [] };
+      const pt = (i) => T.isSec ? secPoint(T.pts[i], T.pts[i - 1]) : T.pts[i];
+      for (let j = 0; j < nb; j++) {
+        const s0 = iOld + j * k, s1 = Math.min(iNew + 1, s0 + k);
+        let sc = 0, nc = 0, mn = Infinity, mx = -Infinity, se = 0, ne = 0, ex = -Infinity, am = -1, sd = 0, nd = 0, dr = 0, fl = 0, st = 1, sac = 0, sah = 0, na = 0;
+        for (let i = s0; i < s1; i++) {
+          const p = pt(i);
+          if (p.cab != null) { sc += p.cab; nc++; mn = Math.min(mn, p.cab_min != null ? p.cab_min : p.cab); mx = Math.max(mx, p.cab_max != null ? p.cab_max : p.cab); }
+          if (p.evap != null) { se += p.evap; ne++; ex = Math.max(ex, p.evap_max != null ? p.evap_max : p.evap); }
+          if (p.amps != null && p.amps > am) am = p.amps;
+          if (p.ac != null) { sac += p.ac; sah += p.ah || 0; na++; }
+          sd += p.duty; nd++; dr += p.doors; fl |= p.flags; st = p.st;
+        }
+        out.cab.push(nc ? r2(sc / nc) : null); out.evap.push(ne ? r2(se / ne) : null);
+        if (mm) { out.cab_min.push(nc ? r2(mn) : null); out.cab_max.push(nc ? r2(mx) : null); out.evap_max.push(ne ? r2(ex) : null); }
+        out.amps.push(am >= 0 ? r2(am) : null); out.duty.push(nd ? Math.round(sd / nd) : 0);
+        out.doors.push(dr); out.flags.push(fl); out.st.push(st);
+        out.ac.push(na ? r3(sac / na) : null); out.ah.push(na ? r3(sah / na) : null);
       }
       return out;
     }
     doors24h() { const T = this.tiers[0]; return T.pts.slice(-1440).reduce((a, x) => a + x.doors, 0) + T.acc.doors; }
+  }
+
+  // Compressor start log (mirrors starts.cpp)
+  class StartLog {
+    constructor() { this.mon = new FC.StartMonitor(); this.recs = []; this.days = []; this.dacc = null; }
+    record(r, epochS) {
+      r.t = Math.floor(epochS);
+      this.recs.push(r); if (this.recs.length > 600) this.recs.shift();
+      const day = Math.floor(epochS / 86400);
+      if (!this.dacc || this.dacc.day !== day) { if (this.dacc) this.closeDay(); this.dacc = { day, n: 0, fails: 0, ms: 0, ms_max: 0, peak: 0, run: 0 }; }
+      const d = this.dacc;
+      if (r.flags & FC.STF.FAILED) d.fails++;
+      else { d.n++; d.ms += r.start_ms; d.peak += r.peak_ca; d.run += r.run_ca; d.ms_max = Math.max(d.ms_max, r.start_ms); }
+    }
+    dayRow(d) { return [d.day, d.n, d.fails, d.n ? Math.round(d.ms / d.n) : 0, d.ms_max, d.n ? Math.round(d.peak / d.n) : 0, d.n ? Math.round(d.run / d.n) : 0]; }
+    closeDay() { this.days.push(this.dayRow(this.dacc)); if (this.days.length > 365) this.days.shift(); }
+    stateJson() {
+      const L = this.mon.L;
+      return { h: this.mon.health(), n: L.n, base_ms: Math.round(L.base_ms), rec_ms: Math.round(L.rec_ms), base_run: r2(L.base_run), rec_run: r2(L.rec_run), fails: L.fails };
+    }
+    json() {
+      const L = this.mon.L;
+      return { health: this.stateJson(), base_peak: r2(L.base_peak), rec_peak: r2(L.rec_peak), lowres: false,
+        recent: this.recs.slice(-100).map((r) => [r.t, r.peak_ca, r.start_ms, r.avg_ca, r.run_ca, r.flags]),
+        daily: this.days.concat(this.dacc && (this.dacc.n || this.dacc.fails) ? [this.dayRow(this.dacc)] : []) };
+    }
   }
 
   function testSummary(t) {
@@ -103,7 +148,7 @@
       Object.assign(this.c.s, this.settings);
       this.c.begin(0, null);
       this.t = 0; this.bootT = 0; this.speed = 60; this.comp = false; this.heat = false;
-      this.hist = new History(); this.events = []; this.prevMask = 0; this.prevState = FC.ST.STARTUP;
+      this.hist = new History(); this.starts = new StartLog(); this.sinceOn = 99; this.events = []; this.prevMask = 0; this.prevState = FC.ST.STARTUP;
       this.prevTest = false; this.prevDoorOpens = 0; this.bb = null; this.resetReason = 'poweron';
       this.outageUntil = -1; this.saved = JSON.parse(JSON.stringify(this.c.p));
       this.epoch0 = Date.now() - 3 * 86400 * 1000;
@@ -150,7 +195,19 @@
         this.pendingReason = null;
       }
       m.step(1.0, this.comp, this.heat);
-      const o = this.c.step({ now_ms: this.t, cab_f: m.r_cab, evap_f: m.r_evap, backup_f: m.r_bak, amps: m.r_amps, door: m.r_door, v5: m.r_v5 });
+      // Start monitor at mains-cycle resolution (as the board's sampler feeds it)
+      const sl = this.starts, wasOn = this.comp;
+      if (this.comp && this.c.s.current_sensor) {
+        if (this.sinceOn < 31) {
+          for (let k = 0; k < 60; k++) {
+            if (sl.mon.sample(m.startAmps(this.sinceOn), true, 1 / 60)) this._startDone(sl.mon.rec);
+            this.sinceOn += 1 / 60;
+          }
+        } else this.sinceOn += 1;
+      }
+      const o = this.c.step({ now_ms: this.t, cab_f: m.r_cab, evap_f: m.r_evap, backup_f: m.r_bak, amps: m.r_amps, door: m.r_door, v5: m.r_v5, comp_health: this.c.s.current_sensor ? sl.mon.health() : -1 });
+      if (o.comp && !wasOn) this.sinceOn = 0;
+      if (!o.comp && wasOn && sl.mon.sample(m.startAmps(this.sinceOn), false, 1 / 60)) this._startDone(sl.mon.rec);
       this.comp = o.comp; this.heat = o.heater;
       const c = this.c, st = c.state_;
       if (st !== this.prevState) {
@@ -180,6 +237,11 @@
         amps: c.s.current_sensor ? r2(m.r_amps) : null, st, comp: o.comp ? 1 : 0, heat: o.heater ? 1 : 0,
         door: c.s.door_sensor ? m.r_door : -1, doorEdge: edge, test: c.p.test.active, v5: m.r_v5,
       });
+    }
+
+    _startDone(r) {
+      this.starts.record(r, this.now() / 1000);
+      if (r.flags & FC.STF.FAILED) this.log('alert', `Compressor failed to start (${(r.peak_ca / 100).toFixed(1)} A for ${(r.start_ms / 1000).toFixed(1)} s)`);
     }
 
     outage(min, reason) {
@@ -242,7 +304,7 @@
     const alerts = [];
     FC.ALERT_CODES.forEach((code, i) => { if (c.alerts[i]) alerts.push(code); });
     return {
-      fw: '1.1.0-demo', sim: true, demo: true, speed: sim.speed, up: Math.floor((sim.t - sim.bootT) / 1000),
+      fw: '1.2.0-demo', sim: true, demo: true, speed: sim.speed, up: Math.floor((sim.t - sim.bootT) / 1000),
       time: sim.now(), outage: out,
       st: out ? 'POWER OUT' : FC.STATE_NAMES[c.state_], st_s: c.stateSeconds(),
       src: FC.SRC_NAMES[c.src], test: testJson(c),
@@ -257,16 +319,19 @@
       alerts, stalls: c.stalls,
       bl: { on: r1(bl.on_s / 60), off: r1(bl.off_s / 60), heat: r1(bl.heat_s / 60), n: bl.cycles, ready: FC.blReady(bl) },
       net: { rssi: -58, ip: 'demo', ntfy: !!sim.settings.ntfy_topic, hb: !!sim.settings.hc_url },
+      hall_mv: S.door_sensor && !out ? (m.r_door === 1 ? 2490 : 2712) : null, door_frac: S.door_sensor && !out ? (m.r_door === 1 ? 2.2 : 0.04) : null,
+      def_wait: c.defrostWaiting(), fast_adc: true, pf: S.pf_comp, mains_v: S.mains_v, kwh_price: S.kwh_price, ecal_t0: S.ecal_t0,
+      health: S.current_sensor ? sim.starts.stateJson() : null,
       reset: sim.resetReason, stage: 3, safe: false, bb: !!sim.bb,
       model: { cab: r1(m.cab_t, 2), evap: r1(m.evap_t, 2), frost: r1(m.frost, 2), ambient: m.p.ambient_f, doors: m.p.doors_per_day },
       faults: m.f,
     };
   }
 
-  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000, sim_mode: true, sim_speed: 60 };
+  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000, sim_mode: true, sim_speed: 60, backup_ntfy: true, ota_pw: '' };
   Object.assign(sim.settings, NET_DEFAULTS);
 
-  function settings() { return Object.assign({}, sim.settings); }
+  function settings() { const o = Object.assign({}, sim.settings); o.ota_pw_set = !!o.ota_pw; delete o.ota_pw; return o; }
   function saveSettings(obj) {
     Object.assign(sim.settings, obj);
     const core = FC.defaultSettings();
@@ -285,11 +350,19 @@
       case 'test_comp': return ctl.cmdTest(true, false, a.s || 10) ? res(true, 'Compressor relay on') : res(false, ctl.refusal);
       case 'test_heat': return ctl.cmdTest(false, true, a.s || 10) ? res(true, 'Heater relay on') : res(false, ctl.refusal);
       case 'end_test': ctl.cmdEndTest(); return res(true, 'Test ended');
-      case 'bltest_start': return ctl.cmdBaselineTest(true) ? (sim.prevTest = true, sim.log('info', 'Baseline test started'), res(true, 'Baseline test started')) : res(false, ctl.refusal);
+      case 'bltest_start': {
+        if (!ctl.cmdBaselineTest(true)) return res(false, ctl.refusal);
+        sim.prevTest = true; sim.log('info', 'Baseline test started');
+        const S = ctl.s;
+        return res(true, `Baseline test started: ${S.bltest_max_h > 0 ? S.bltest_max_h + ' h' : 'no time limit'}, ends early if +${S.bltest_hi_f}°F / −${S.bltest_lo_f}°F from target`);
+      }
+      case 'health_reset': sim.starts.mon.L = new FC.StartMonitor().L; sim.log('info', 'Compressor start health reset; relearning'); return res(true, 'Compressor start health will relearn over the next ~30 starts');
+      case 'ecal_start': sim.settings.ecal_t0 = ctl.s.ecal_t0 = Math.floor(sim.now() / 1000); return res(true, 'Started. Reset the Kill-A-Watt\'s kWh now, then come back in a day or two');
+      case 'ecal_cancel': sim.settings.ecal_t0 = ctl.s.ecal_t0 = 0; return res(true, 'Calibration cancelled');
       case 'bltest_stop': return ctl.cmdBaselineTest(false) ? res(true, 'Baseline test stopped') : res(false, ctl.refusal);
       case 'bltest_clear': if (!ctl.p.test.active) ctl.p.test = FC.newTest(); return res(true, 'Cleared');
       case 'cal_ice': case 'cal_point': case 'cal_reset': return res(true, 'Calibration is simulated in the demo (sensors are perfect here)');
-      case 'cal_door_closed': case 'cal_door_open': return res(true, 'Door calibration is simulated in the demo');
+      case 'cal_door_closed': case 'cal_door_ajar': return res(true, 'Door calibration is simulated in the demo');
       case 'bb_clear': sim.bb = null; return res(true, 'Black box cleared');
       case 'crash_test': case 'sim_crash': sim.crash(); return res(true, 'Crashed on purpose. Watch it reboot, then open the black box');
       case 'ntfy_test': return res(!!sim.settings.ntfy_topic, sim.settings.ntfy_topic ? 'Demo: a test notification would be sent now' : 'Set a topic first');
@@ -318,9 +391,38 @@
     }
   }
 
+  const SECRET = ['ntfy_topic', 'hc_url', 'ota_pw', 'sim_mode'];
+  function backup() {
+    const st = {};
+    for (const k in sim.settings) if (!SECRET.includes(k)) st[k] = sim.settings[k];
+    const L = sim.starts.mon.L;
+    return { type: 'freezer-backup', v: 1, fw: '1.2.0-demo', t: Math.floor(sim.now() / 1000), settings: st,
+      cal: { cab_r25: 2700, cab_beta: 3950, evap_r25: 2700, evap_beta: 3950, cab_ice_r: 0, evap_ice_r: 0, door_closed_mv: 2712, door_ajar_mv: 2610 },
+      baseline: Object.assign({}, sim.c.p.bl),
+      health: { n: L.n, base_ms: L.base_ms, base_peak: L.base_peak, base_run: L.base_run, rec_ms: L.rec_ms, rec_peak: L.rec_peak, rec_run: L.rec_run } };
+  }
+  function restore(o) {
+    if (!o || o.type !== 'freezer-backup') return { ok: false, msg: "That isn't a freezer backup file" };
+    const st = {};
+    for (const k in (o.settings || {})) if (!SECRET.includes(k) && k in sim.settings) st[k] = o.settings[k];
+    saveSettings(st);
+    if (o.baseline && o.baseline.on_s > 0) sim.c.restoreBaseline(o.baseline);
+    if (o.health) Object.assign(sim.starts.mon.L, o.health);
+    sim.log('info', 'Settings restored from a backup');
+    return { ok: true, msg: 'Restored (settings, calibration, baseline). WiFi, phone topic and passwords were left as they are' };
+  }
+
   window.FC_API = {
     state: async () => state(),
-    history: async (h) => sim.hist.query(h),
+    history: async (a, b, n) => sim.hist.query(a, b, n),
+    starts: async () => sim.starts.json(),
+    backup: async () => backup(),
+    restore: async (o) => restore(o),
+    ota: async (file, pw, onProgress) => {
+      if (!file) return { ok: false, msg: 'Pick a firmware file first' };
+      for (let p = 0; p <= 100; p += 20) { onProgress && onProgress(p); await new Promise((r) => setTimeout(r, 150)); }
+      return { ok: true, msg: 'Demo: a real board would install this and restart (it confirms itself after 10 minutes)' };
+    },
     events: async () => ({ events: sim.events.slice(0, 100) }),
     settings: async () => settings(),
     saveSettings: async (o) => saveSettings(o),

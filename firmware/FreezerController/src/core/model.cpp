@@ -31,6 +31,17 @@ void FreezerModel::doorOpen() {
   door_s_ = 30;           // light on for 30 s
 }
 
+double FreezerModel::startAmps(double t) {
+  if (f.current_dead) return NAN;
+  double a = 0.15;  // evap fan
+  if (f.comp == CF_STALL) a += 6.0;
+  else if (f.comp == CF_OK) a += 1.0 + 4.35 * exp(-t / (0.12 * f.start_slow));
+  if (door_s_ > 0 || f.door_stuck_open) a += 0.3;
+  rng2_ = rng2_ * 1664525u + 1013904223u;
+  a += 0.02 * ((rng2_ >> 8) / 8388608.0 - 1.0);
+  return a < 0 ? 0 : a;
+}
+
 void FreezerModel::step(double dt_total, bool relay_comp, bool relay_heat) {
   while (dt_total > 0) {
     double dt = dt_total > 1.0 ? 1.0 : dt_total;
