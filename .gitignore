@@ -1,3 +1,4 @@
 sim/out/
 sim/host_sim
 .DS_Store
+/out/
