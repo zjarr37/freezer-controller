@@ -63,7 +63,8 @@ class FreezerModel {
 
  private:
   double noise(double amp);
-  uint32_t rng_ = 12345, rng2_ = 777;  // rng2_: start profiles, so they don't shift the main run
+  uint32_t rng_ = 12345, rng2_ = 777;
+  double start_var_ = 1.0;  // rng2_: start profiles, so they don't shift the main run
   bool comp_run_ = false, heat_on_ = false;
   double comp_run_s_ = 0, door_s_ = 0, next_door_s_ = 14400;
   double stuck_cab_ = 0;

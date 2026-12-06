@@ -3,11 +3,15 @@
 // Every time the compressor relay closes, it watches the current (one value
 // per mains cycle on the board) until it settles at the running level, and
 // records the peak, how long the surge lasted, the average during the start,
-// and the settled running current. After learning what normal looks like
-// (first 30 starts), it compares each new start against that:
+// and the settled running current. It learns what normal looks like from the
+// first 80 starts (average AND how much starts vary), then FREEZES that, so a
+// slow decline over months can't creep into "normal". Reset relearns it (e.g.
+// after replacing the start relay or capacitor).
 //
 //   Good   starts look like they always have
-//   Watch  starts trending longer, peak shifting, or running current creeping up
+//   Watch  the average of the last ~20 starts is clearly slower than normal
+//          (beyond this compressor's own start-to-start variation, and at
+//          least 1.2x), peak shifting, or running current creeping up
 //   Bad    a failed start (overload trip / locked rotor) in the last day, or
 //          5 slow starts in a row  -> raises the COMP_START alert
 //
@@ -33,15 +37,29 @@ struct StartRec {
 // Learned state. The firmware saves it with the other settings.
 struct HealthLearn {
   uint32_t n = 0;               // good starts seen
-  double base_ms = 0, base_peak = 0, base_run = 0;   // normal (slow average)
-  double rec_ms = 0, rec_peak = 0, rec_run = 0;      // recent (fast average)
+  double base_ms = 0, base_peak = 0, base_run = 0;   // normal (frozen after learning)
+  double base_m2 = 0, base_sd_ms = 0;                // start-time variation (Welford)
+  double rec_ms = 0, rec_peak = 0, rec_run = 0;      // recent (~last 20 starts)
   uint32_t slow_streak = 0, good_since_fail = 0, fails = 0;
   double since_fail_s = 1e9;    // time since the last failed start
 };
 
 class StartMonitor {
  public:
-  static constexpr uint32_t LEARN_N = 30;
+  static constexpr uint32_t LEARN_N = 80;
+  static constexpr double REC_A = 0.1;  // recent average weight (~20 starts)
+
+  // Watch threshold for the recent start time: beyond 4 standard errors of the
+  // recent average (from the learned spread), and at least 20% slower.
+  double watchMs() const {
+    double res = dt_ > 0.05 ? dt_ * 500 : 8.3;  // half a sample: timing resolution
+    double sd = L.base_sd_ms;
+    if (sd < res) sd = res;
+    if (sd < 0.03 * L.base_ms) sd = 0.03 * L.base_ms;
+    double se = sd * sqrt(REC_A / (2 - REC_A));
+    double t = L.base_ms + 4 * se;
+    return t > 1.2 * L.base_ms ? t : 1.2 * L.base_ms;
+  }
 
   // Feed every current sample. dt = seconds between samples (1/60 on the
   // board, 0.1 in the fallback). relay = compressor relay commanded on.
@@ -95,7 +113,7 @@ class StartMonitor {
     if (L.fails && L.since_fail_s < 86400 && L.good_since_fail < 20) return 2;
     if (L.slow_streak >= 5) return 2;
     if (L.n < LEARN_N) return -1;
-    if (L.rec_ms > 1.5 * L.base_ms + 100) return 1;
+    if (L.rec_ms > watchMs()) return 1;
     if (L.base_peak > 0 && fabs(L.rec_peak / L.base_peak - 1) > 0.3) return 1;
     if (L.base_run > 0 && L.rec_run > 1.25 * L.base_run) return 1;
     return 0;
@@ -130,14 +148,17 @@ class StartMonitor {
     } else {
       double ms = r.start_ms, pk = peak_, run = run_;
       L.good_since_fail++;
-      if (L.n < LEARN_N) {  // plain average while learning
+      if (L.n < LEARN_N) {  // learning: plain average + spread
         L.n++;
-        L.base_ms += (ms - L.base_ms) / L.n; L.base_peak += (pk - L.base_peak) / L.n; L.base_run += (run - L.base_run) / L.n;
+        double d = ms - L.base_ms;
+        L.base_ms += d / L.n;
+        L.base_m2 += d * (ms - L.base_ms);
+        L.base_sd_ms = L.n > 1 ? sqrt(L.base_m2 / (L.n - 1)) : 0;
+        L.base_peak += (pk - L.base_peak) / L.n; L.base_run += (run - L.base_run) / L.n;
         L.rec_ms = L.base_ms; L.rec_peak = L.base_peak; L.rec_run = L.base_run;
-      } else {
+      } else {  // normal stays frozen; only the recent average moves
         L.n++;
-        const double a = 0.005, b = 0.2;  // normal adapts over ~200 starts, recent over ~5
-        L.base_ms += a * (ms - L.base_ms); L.base_peak += a * (pk - L.base_peak); L.base_run += a * (run - L.base_run);
+        const double b = REC_A;
         L.rec_ms += b * (ms - L.rec_ms); L.rec_peak += b * (pk - L.rec_peak); L.rec_run += b * (run - L.rec_run);
       }
       bool slow = L.n > LEARN_N && ms > 2.0 * L.base_ms + 150;

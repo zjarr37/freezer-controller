@@ -290,7 +290,7 @@ static bool restoreBackup(const String& body, String& msg) {
     fc::HealthLearn L;
     double v;
     if (num(h, "n", v)) L.n = (uint32_t)v;
-    num(h, "base_ms", L.base_ms); num(h, "base_peak", L.base_peak); num(h, "base_run", L.base_run);
+    num(h, "base_ms", L.base_ms); num(h, "base_sd_ms", L.base_sd_ms); num(h, "base_peak", L.base_peak); num(h, "base_run", L.base_run);
     num(h, "rec_ms", L.rec_ms); num(h, "rec_peak", L.rec_peak); num(h, "rec_run", L.rec_run);
     startsRestoreLearn(L);
     parts++;

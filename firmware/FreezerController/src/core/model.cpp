@@ -35,7 +35,13 @@ double FreezerModel::startAmps(double t) {
   if (f.current_dead) return NAN;
   double a = 0.15;  // evap fan
   if (f.comp == CF_STALL) a += 6.0;
-  else if (f.comp == CF_OK) a += 1.0 + 4.35 * exp(-t / (0.12 * f.start_slow));
+  else if (f.comp == CF_OK) {
+    if (t <= 0) {  // new start: real starts vary a bit (line voltage, rest time, temperature)
+      rng2_ = rng2_ * 1664525u + 1013904223u;
+      start_var_ = 1.0 + 0.1 * ((rng2_ >> 8) / 8388608.0 - 1.0);
+    }
+    a += 1.0 + 4.35 * exp(-t / (0.12 * f.start_slow * start_var_));
+  }
   if (door_s_ > 0 || f.door_stuck_open) a += 0.3;
   rng2_ = rng2_ * 1664525u + 1013904223u;
   a += 0.02 * ((rng2_ >> 8) / 8388608.0 - 1.0);

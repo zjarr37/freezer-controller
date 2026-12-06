@@ -13,6 +13,7 @@ struct DayAcc { uint32_t day = 0, n = 0, fails = 0, ms_max = 0; double ms = 0, p
 
 static fc::StartMonitor mon;           // touched only by the feeding task
 static fc::HealthLearn learnCopy;      // copy for readers (under Lock)
+static double watchCopy = 0;
 static volatile int8_t healthCache = -1;
 static fc::StartRec* recs = nullptr;
 static int rec_head = 0, rec_count = 0;
@@ -59,6 +60,7 @@ static void record(fc::StartRec r) {
     if (r.start_ms > dacc.ms_max) dacc.ms_max = r.start_ms;
   }
   learnCopy = mon.L;
+  watchCopy = mon.watchMs();
   dirty = true;
   if (r.flags & fc::SF_FAILED) addEvent(EV_ALERT, "Compressor failed to start (%.1f A for %.1f s)", r.peak_ca / 100.0, r.start_ms / 1000.0);
 }
@@ -73,6 +75,7 @@ void startsFeed(double amps, bool relay, double dt) {
     Lock l;
     const fc::HealthLearn& in = restoreVal;
     mon.L.n = in.n; mon.L.base_ms = in.base_ms; mon.L.base_peak = in.base_peak; mon.L.base_run = in.base_run;
+    mon.L.base_sd_ms = in.base_sd_ms; mon.L.base_m2 = in.n > 1 ? in.base_sd_ms * in.base_sd_ms * (in.n - 1) : 0;
     mon.L.rec_ms = in.rec_ms; mon.L.rec_peak = in.rec_peak; mon.L.rec_run = in.rec_run;
     learnCopy = mon.L; dirty = true;
   }
@@ -94,9 +97,11 @@ void startsStateJson(JsonOut& o) {
   Lock l;
   const fc::HealthLearn& L = learnCopy;
   int h = healthCache;
-  char b[200];
-  int n = snprintf(b, sizeof b, "{\"h\":%d,\"n\":%lu,\"base_ms\":%.0f,\"rec_ms\":%.0f,\"base_run\":%.2f,\"rec_run\":%.2f,\"fails\":%lu}",
-                   h, (unsigned long)L.n, L.base_ms, L.rec_ms, L.base_run, L.rec_run, (unsigned long)L.fails);
+  char b[260];
+  int n = snprintf(b, sizeof b, "{\"h\":%d,\"n\":%lu,\"learn_n\":%lu,\"base_ms\":%.0f,\"sd_ms\":%.0f,\"watch_ms\":%.0f,\"rec_ms\":%.0f,"
+                   "\"base_run\":%.2f,\"rec_run\":%.2f,\"fails\":%lu}",
+                   h, (unsigned long)L.n, (unsigned long)fc::StartMonitor::LEARN_N, L.base_ms, L.base_sd_ms, watchCopy, L.rec_ms,
+                   L.base_run, L.rec_run, (unsigned long)L.fails);
   o.write(b, n);
 }
 
@@ -156,8 +161,8 @@ void startsLearnJson(JsonOut& o) {
   const fc::HealthLearn& L = learnCopy;
   char b[260];
   int n = snprintf(b, sizeof b,
-                   "{\"n\":%lu,\"base_ms\":%.1f,\"base_peak\":%.3f,\"base_run\":%.3f,\"rec_ms\":%.1f,\"rec_peak\":%.3f,\"rec_run\":%.3f}",
-                   (unsigned long)L.n, L.base_ms, L.base_peak, L.base_run, L.rec_ms, L.rec_peak, L.rec_run);
+                   "{\"n\":%lu,\"base_ms\":%.1f,\"base_sd_ms\":%.1f,\"base_peak\":%.3f,\"base_run\":%.3f,\"rec_ms\":%.1f,\"rec_peak\":%.3f,\"rec_run\":%.3f}",
+                   (unsigned long)L.n, L.base_ms, L.base_sd_ms, L.base_peak, L.base_run, L.rec_ms, L.rec_peak, L.rec_run);
   o.write(b, n);
 }
 void startsRestoreLearn(const fc::HealthLearn& in) {
@@ -196,6 +201,7 @@ void startsLoad() {
     rec_head = hdr[1]; rec_count = hdr[2]; day_head = hdr[3]; day_count = hdr[4];
     mon.L.since_fail_s = 1e9;  // don't stay "Bad" forever across reboots
     learnCopy = mon.L;
+    watchCopy = mon.watchMs();
     healthCache = (int8_t)mon.health();
   }
   f.close();

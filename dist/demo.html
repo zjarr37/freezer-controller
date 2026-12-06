@@ -713,7 +713,13 @@ nav.tabs button[hidden]{display:none}
       if (f.current_dead) return NaN;
       let a = 0.15;
       if (f.comp === CF.STALL) a += 6.0;
-      else if (f.comp === CF.OK) a += 1.0 + 4.35 * Math.exp(-t / (0.12 * f.start_slow));
+      else if (f.comp === CF.OK) {
+        if (t <= 0) {
+          this.rng2 = (Math.imul(this.rng2, 1664525) + 1013904223) >>> 0;
+          this.start_var = 1.0 + 0.1 * ((this.rng2 >>> 8) / 8388608.0 - 1.0);
+        }
+        a += 1.0 + 4.35 * Math.exp(-t / (0.12 * f.start_slow * (this.start_var || 1)));
+      }
       if (this.door_s > 0 || f.door_stuck_open) a += 0.3;
       this.rng2 = (Math.imul(this.rng2, 1664525) + 1013904223) >>> 0;
       a += 0.02 * ((this.rng2 >>> 8) / 8388608.0 - 1.0);
@@ -797,7 +803,7 @@ nav.tabs button[hidden]{display:none}
 
   // ---- Compressor start monitor (port of src/core/health.h) ----
   const STF = { FAILED: 1, SLOW: 2, LOWRES: 4 };
-  function newLearn() { return { n: 0, base_ms: 0, base_peak: 0, base_run: 0, rec_ms: 0, rec_peak: 0, rec_run: 0, slow_streak: 0, good_since_fail: 0, fails: 0, since_fail_s: 1e9 }; }
+  function newLearn() { return { n: 0, base_ms: 0, base_m2: 0, base_sd_ms: 0, base_peak: 0, base_run: 0, rec_ms: 0, rec_peak: 0, rec_run: 0, slow_streak: 0, good_since_fail: 0, fails: 0, since_fail_s: 1e9 }; }
   class StartMonitor {
     constructor() {
       this.L = newLearn(); this.stall_a = 4.5;
@@ -844,11 +850,17 @@ nav.tabs button[hidden]{display:none}
       const L = this.L;
       if (L.fails && L.since_fail_s < 86400 && L.good_since_fail < 20) return 2;
       if (L.slow_streak >= 5) return 2;
-      if (L.n < 30) return -1;
-      if (L.rec_ms > 1.5 * L.base_ms + 100) return 1;
+      if (L.n < StartMonitor.LEARN_N) return -1;
+      if (L.rec_ms > this.watchMs()) return 1;
       if (L.base_peak > 0 && Math.abs(L.rec_peak / L.base_peak - 1) > 0.3) return 1;
       if (L.base_run > 0 && L.rec_run > 1.25 * L.base_run) return 1;
       return 0;
+    }
+    watchMs() {
+      const L = this.L, res = this.dt > 0.05 ? this.dt * 500 : 8.3;
+      let sd = Math.max(L.base_sd_ms, res, 0.03 * L.base_ms);
+      const se = sd * Math.sqrt(StartMonitor.REC_A / (2 - StartMonitor.REC_A));
+      return Math.max(L.base_ms + 4 * se, 1.2 * L.base_ms);
     }
     _begin(dt) {
       this.cap = true; this.t = 0; this.peak = 0; this.sum = 0; this.nsum = 0; this.run = 0; this.settle_t = 0;
@@ -866,22 +878,26 @@ nav.tabs button[hidden]{display:none}
       else {
         const ms = r.start_ms, pk = this.peak, run = this.run;
         L.good_since_fail++;
-        if (L.n < 30) {
+        if (L.n < StartMonitor.LEARN_N) {
           L.n++;
-          L.base_ms += (ms - L.base_ms) / L.n; L.base_peak += (pk - L.base_peak) / L.n; L.base_run += (run - L.base_run) / L.n;
+          const d = ms - L.base_ms;
+          L.base_ms += d / L.n;
+          L.base_m2 += d * (ms - L.base_ms);
+          L.base_sd_ms = L.n > 1 ? Math.sqrt(L.base_m2 / (L.n - 1)) : 0;
+          L.base_peak += (pk - L.base_peak) / L.n; L.base_run += (run - L.base_run) / L.n;
           L.rec_ms = L.base_ms; L.rec_peak = L.base_peak; L.rec_run = L.base_run;
         } else {
           L.n++;
-          const a = 0.005, b = 0.2;
-          L.base_ms += a * (ms - L.base_ms); L.base_peak += a * (pk - L.base_peak); L.base_run += a * (run - L.base_run);
+          const b = StartMonitor.REC_A;
           L.rec_ms += b * (ms - L.rec_ms); L.rec_peak += b * (pk - L.rec_peak); L.rec_run += b * (run - L.rec_run);
         }
-        const slow = L.n > 30 && ms > 2.0 * L.base_ms + 150;
+        const slow = L.n > StartMonitor.LEARN_N && ms > 2.0 * L.base_ms + 150;
         if (slow) { r.flags |= STF.SLOW; L.slow_streak++; } else L.slow_streak = 0;
       }
       this.rec = r;
     }
   }
+  StartMonitor.LEARN_N = 80; StartMonitor.REC_A = 0.1;
   const HEALTH_NAMES = { '-1': 'Learning', 0: 'Good', 1: 'Watch', 2: 'Bad' };
 
   const FC = { ST, STATE_NAMES, SRC, SRC_NAMES, ALERT_CODES, ALERT_TEXT, CRITICAL, AL, SF, CF, TE,
@@ -1011,7 +1027,7 @@ nav.tabs button[hidden]{display:none}
     closeDay() { this.days.push(this.dayRow(this.dacc)); if (this.days.length > 365) this.days.shift(); }
     stateJson() {
       const L = this.mon.L;
-      return { h: this.mon.health(), n: L.n, base_ms: Math.round(L.base_ms), rec_ms: Math.round(L.rec_ms), base_run: r2(L.base_run), rec_run: r2(L.rec_run), fails: L.fails };
+      return { h: this.mon.health(), n: L.n, learn_n: FC.StartMonitor.LEARN_N, base_ms: Math.round(L.base_ms), sd_ms: Math.round(L.base_sd_ms), watch_ms: Math.round(this.mon.watchMs()), rec_ms: Math.round(L.rec_ms), base_run: r2(L.base_run), rec_run: r2(L.rec_run), fails: L.fails };
     }
     json() {
       const L = this.mon.L;
@@ -1044,9 +1060,9 @@ nav.tabs button[hidden]{display:none}
       this.hist = new History(); this.starts = new StartLog(); this.sinceOn = 99; this.events = []; this.prevMask = 0; this.prevState = FC.ST.STARTUP;
       this.prevTest = false; this.prevDoorOpens = 0; this.bb = null; this.resetReason = 'poweron';
       this.outageUntil = -1; this.saved = JSON.parse(JSON.stringify(this.c.p));
-      this.epoch0 = Date.now() - 3 * 86400 * 1000;
+      this.epoch0 = Date.now() - 5 * 86400 * 1000;
       this.log('info', 'Simulated freezer powered on');
-      for (let i = 0; i < 3 * 86400; i++) this.stepOnce();  // 3 days of history, baseline learned
+      for (let i = 0; i < 5 * 86400; i++) this.stepOnce();  // 5 days of history: baseline and start health learned
       this.log('info', 'Demo ready: 3 days of simulated history');
     }
 
@@ -1292,7 +1308,7 @@ nav.tabs button[hidden]{display:none}
     return { type: 'freezer-backup', v: 1, fw: '1.2.0-demo', t: Math.floor(sim.now() / 1000), settings: st,
       cal: { cab_r25: 2700, cab_beta: 3950, evap_r25: 2700, evap_beta: 3950, cab_ice_r: 0, evap_ice_r: 0, door_closed_mv: 2712, door_ajar_mv: 2610 },
       baseline: Object.assign({}, sim.c.p.bl),
-      health: { n: L.n, base_ms: L.base_ms, base_peak: L.base_peak, base_run: L.base_run, rec_ms: L.rec_ms, rec_peak: L.rec_peak, rec_run: L.rec_run } };
+      health: { n: L.n, base_ms: L.base_ms, base_sd_ms: L.base_sd_ms, base_peak: L.base_peak, base_run: L.base_run, rec_ms: L.rec_ms, rec_peak: L.rec_peak, rec_run: L.rec_run } };
   }
   function restore(o) {
     if (!o || o.type !== 'freezer-backup') return { ok: false, msg: "That isn't a freezer backup file" };
@@ -1300,7 +1316,7 @@ nav.tabs button[hidden]{display:none}
     for (const k in (o.settings || {})) if (!SECRET.includes(k) && k in sim.settings) st[k] = o.settings[k];
     saveSettings(st);
     if (o.baseline && o.baseline.on_s > 0) sim.c.restoreBaseline(o.baseline);
-    if (o.health) Object.assign(sim.starts.mon.L, o.health);
+    if (o.health) { const L = Object.assign(sim.starts.mon.L, o.health); L.base_m2 = L.n > 1 ? (L.base_sd_ms || 0) ** 2 * (L.n - 1) : 0; }
     sim.log('info', 'Settings restored from a backup');
     return { ok: true, msg: 'Restored (settings, calibration, baseline). WiFi, phone topic and passwords were left as they are' };
   }
@@ -1510,7 +1526,7 @@ function renderComp(s) {
   if (!h) return;
   const [name, col] = H_UI[h.h] || H_UI['-1'];
   $('compDot').style.background = col;
-  $('compTxt').textContent = h.h === -1 && h.fails === 0 ? `${name} (${Math.min(h.n, 30)}/30 starts)`
+  $('compTxt').textContent = h.h === -1 && h.fails === 0 ? `${name} (${Math.min(h.n, h.learn_n || 80)}/${h.learn_n || 80} starts)`
     : `${name}${h.n ? ` · starts in ${(h.rec_ms / 1000).toFixed(2)} s (normal ${(h.base_ms / 1000).toFixed(2)} s)` : ''}`;
 }
 async function loadStarts() { try { startsData = await API.starts(); drawStarts(); } catch (e) {} }
@@ -1520,10 +1536,11 @@ function drawStarts() {
   const h = d.health, days = d.daily || [], rec = (d.recent || []).slice(-12).reverse();
   const tday = { st: days.map(() => 1), step: 86400, ms: days.map((r) => r[3] / 1000), msmax: days.map((r) => r[4] / 1000), run: days.map((r) => r[6] / 100) };
   const note = h.h === 2 ? (h.fails ? 'A start failed recently (current stayed high, then the overload tripped or the controller cut it). If it keeps happening, check the start relay / capacitor on the compressor.' : 'Several slow starts in a row. Usually the start relay or capacitor wearing out; low wall voltage can do it too.')
-    : h.h === 1 ? 'Starts are drifting from normal. Worth keeping an eye on.' : h.h === 0 ? 'Starts look like they always have.' : 'Learning what normal looks like from the first 30 starts.';
+    : h.h === 1 ? 'Starts are clearly slower than when it learned normal (more than its usual start-to-start variation). Worth keeping an eye on; no phone alert for this.' : h.h === 0 ? 'Starts look like they did when it learned normal.' : `Learning what normal looks like from the first ${h.learn_n || 80} starts (about 4 days). After that, normal stays fixed so a slow decline shows up.`;
   const row = (r) => { const dt = r[0] > 1e9 ? dayClock(r[0] * 1000) : '--'; const f = r[5] & 1 ? '<b style="color:var(--bad)">failed</b>' : r[5] & 2 ? 'slow' : ''; return `<tr><td>${esc(dt)}</td><td>${(r[2] / 1000).toFixed(2)} s</td><td>${(r[1] / 100).toFixed(1)} A</td><td>${(r[4] / 100).toFixed(2)} A</td><td>${f}</td></tr>`; };
   body.innerHTML = `<p class="muted small" style="margin:10px 0">${esc(note)}</p>
     <dl class="kv"><dt>Start time, recent / normal</dt><dd>${(h.rec_ms / 1000).toFixed(2)} / ${(h.base_ms / 1000).toFixed(2)} s</dd>
+    ${h.n >= (h.learn_n || 80) ? `<dt>Normal variation / Watch above</dt><dd>±${((h.sd_ms || 0) / 1000).toFixed(2)} / ${((h.watch_ms || 0) / 1000).toFixed(2)} s</dd>` : ''}
     <dt>Peak, recent / normal</dt><dd>${(d.rec_peak || 0).toFixed(1)} / ${(d.base_peak || 0).toFixed(1)} A</dd>
     <dt>Running current, recent / normal</dt><dd>${(h.rec_run || 0).toFixed(2)} / ${(h.base_run || 0).toFixed(2)} A</dd>
     <dt>Failed starts (all time)</dt><dd>${h.fails}</dd><dt>Starts learned</dt><dd>${h.n}</dd></dl>
@@ -1531,7 +1548,7 @@ function drawStarts() {
     <div class="cardh" style="margin-top:10px">Running current by day</div><div class="fig short" id="runFig"><svg></svg></div>` : ''}
     <table class="mini" style="margin-top:12px"><tr><th>Recent starts</th><th>time</th><th>peak</th><th>running</th><th></th></tr>${rec.map(row).join('')}</table>
     ${d.lowres ? '<p class="muted small">Low-resolution mode (10 readings a second): start times are rounded to 0.1 s.</p>' : ''}
-    <p class="muted small" style="margin:10px 0 6px">Replaced the start relay or capacitor? Reset so it learns the new normal.</p>
+    <p class="muted small" style="margin:10px 0 6px">Replaced the start relay or capacitor? Reset so it learns the new normal (otherwise normal never changes).</p>
     <div class="row"><button type="button" data-c="health_reset" class="warn">Reset learning</button></div>`;
   if (days.length > 1) {
     chart($('stFig'), tday, { series: [{ k: 'msmax', c: 'var(--defrost)', w: 1.2 }, { k: 'ms', c: 'var(--acc)', w: 2 }], min: 0, minSpan: 0.3, unit: 's', lastLabel: 'today' });

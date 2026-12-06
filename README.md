@@ -14,7 +14,7 @@ ESP32 replacement controller for a Whirlpool WZF34X16DW upright freezer, whose s
 - Defrost never cuts a cooling run short: when it comes due mid-run, it waits for the run to finish (up to 60 min), then defrosts while the cabinet is coldest.
 - Door detection sensitive enough for a barely-ajar door: calibrate "closed" and "barely ajar", it trips halfway, and the closed reading slowly re-zeros itself.
 - Zoomable history: pinch, drag or scroll; the finest data available for the window is fetched as you zoom. Energy (kWh, watts, cost, compressor vs heater) for whatever window you're looking at, with a Kill-A-Watt calibration.
-- Compressor start health: current measured every mains cycle; every start's surge time, peak and running current are logged and compared to what's normal for your compressor. Good / Watch / Bad, with an alert on failed or repeatedly slow starts.
+- Compressor start health: current measured every mains cycle; every start's surge time, peak and running current are logged. It learns normal (and how much starts vary) from the first 80 starts, about 4 days, then keeps that fixed so a slow decline can't hide. Watch when the last ~20 starts average clearly slower than normal (at least 1.2x); Bad, with a phone alert, on failed or repeatedly very slow starts. Reset relearns after a repair.
 - Firmware updates over WiFi (password protected). A new version is on probation for 10 minutes and switches back to the old one if it crashes 3 times or can't get on WiFi.
 - Backups: download/restore in the app, plus a weekly file to your ntfy topic. No passwords or topic in the file.
 
@@ -111,7 +111,7 @@ python3 plot.py                 # graphs into sim/out/png
 ./host_sim trace && node crosscheck.js   # confirms web/engine.js matches the C++ core
 ```
 
-Plus door-detection logic checks (trip/release, hysteresis, auto-zero and its limit, faults). Scenarios: normal running (checks a defrost never cuts a run short), hard-starting compressor, 95°F garage, cabinet sensor failure (with and without backup), drifting sensor, evap sensor failure, evap sensor not fitted, door left open, door sensor fault, long door opening on the fallback pattern, 5 V sag, baseline test (a week, a bail-out, a time limit), burned-out heater, dead compressor, stalling compressor, welded relays, dead current sensor, power cut mid-defrost, and a no-defrost run that recreates the old board's failure.
+Plus door-detection logic checks (trip/release, hysteresis, auto-zero and its limit, faults). Scenarios: normal running (checks a defrost never cuts a run short), hard-starting compressor, gradual start slowdown (caught by ~1.3x), 10 healthy days with no false Watch, 95°F garage, cabinet sensor failure (with and without backup), drifting sensor, evap sensor failure, evap sensor not fitted, door left open, door sensor fault, long door opening on the fallback pattern, 5 V sag, baseline test (a week, a bail-out, a time limit), burned-out heater, dead compressor, stalling compressor, welded relays, dead current sensor, power cut mid-defrost, and a no-defrost run that recreates the old board's failure.
 
 ## Changing the web app
 

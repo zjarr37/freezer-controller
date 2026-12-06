@@ -461,7 +461,13 @@
       if (f.current_dead) return NaN;
       let a = 0.15;
       if (f.comp === CF.STALL) a += 6.0;
-      else if (f.comp === CF.OK) a += 1.0 + 4.35 * Math.exp(-t / (0.12 * f.start_slow));
+      else if (f.comp === CF.OK) {
+        if (t <= 0) {
+          this.rng2 = (Math.imul(this.rng2, 1664525) + 1013904223) >>> 0;
+          this.start_var = 1.0 + 0.1 * ((this.rng2 >>> 8) / 8388608.0 - 1.0);
+        }
+        a += 1.0 + 4.35 * Math.exp(-t / (0.12 * f.start_slow * (this.start_var || 1)));
+      }
       if (this.door_s > 0 || f.door_stuck_open) a += 0.3;
       this.rng2 = (Math.imul(this.rng2, 1664525) + 1013904223) >>> 0;
       a += 0.02 * ((this.rng2 >>> 8) / 8388608.0 - 1.0);
@@ -545,7 +551,7 @@
 
   // ---- Compressor start monitor (port of src/core/health.h) ----
   const STF = { FAILED: 1, SLOW: 2, LOWRES: 4 };
-  function newLearn() { return { n: 0, base_ms: 0, base_peak: 0, base_run: 0, rec_ms: 0, rec_peak: 0, rec_run: 0, slow_streak: 0, good_since_fail: 0, fails: 0, since_fail_s: 1e9 }; }
+  function newLearn() { return { n: 0, base_ms: 0, base_m2: 0, base_sd_ms: 0, base_peak: 0, base_run: 0, rec_ms: 0, rec_peak: 0, rec_run: 0, slow_streak: 0, good_since_fail: 0, fails: 0, since_fail_s: 1e9 }; }
   class StartMonitor {
     constructor() {
       this.L = newLearn(); this.stall_a = 4.5;
@@ -592,11 +598,17 @@
       const L = this.L;
       if (L.fails && L.since_fail_s < 86400 && L.good_since_fail < 20) return 2;
       if (L.slow_streak >= 5) return 2;
-      if (L.n < 30) return -1;
-      if (L.rec_ms > 1.5 * L.base_ms + 100) return 1;
+      if (L.n < StartMonitor.LEARN_N) return -1;
+      if (L.rec_ms > this.watchMs()) return 1;
       if (L.base_peak > 0 && Math.abs(L.rec_peak / L.base_peak - 1) > 0.3) return 1;
       if (L.base_run > 0 && L.rec_run > 1.25 * L.base_run) return 1;
       return 0;
+    }
+    watchMs() {
+      const L = this.L, res = this.dt > 0.05 ? this.dt * 500 : 8.3;
+      let sd = Math.max(L.base_sd_ms, res, 0.03 * L.base_ms);
+      const se = sd * Math.sqrt(StartMonitor.REC_A / (2 - StartMonitor.REC_A));
+      return Math.max(L.base_ms + 4 * se, 1.2 * L.base_ms);
     }
     _begin(dt) {
       this.cap = true; this.t = 0; this.peak = 0; this.sum = 0; this.nsum = 0; this.run = 0; this.settle_t = 0;
@@ -614,22 +626,26 @@
       else {
         const ms = r.start_ms, pk = this.peak, run = this.run;
         L.good_since_fail++;
-        if (L.n < 30) {
+        if (L.n < StartMonitor.LEARN_N) {
           L.n++;
-          L.base_ms += (ms - L.base_ms) / L.n; L.base_peak += (pk - L.base_peak) / L.n; L.base_run += (run - L.base_run) / L.n;
+          const d = ms - L.base_ms;
+          L.base_ms += d / L.n;
+          L.base_m2 += d * (ms - L.base_ms);
+          L.base_sd_ms = L.n > 1 ? Math.sqrt(L.base_m2 / (L.n - 1)) : 0;
+          L.base_peak += (pk - L.base_peak) / L.n; L.base_run += (run - L.base_run) / L.n;
           L.rec_ms = L.base_ms; L.rec_peak = L.base_peak; L.rec_run = L.base_run;
         } else {
           L.n++;
-          const a = 0.005, b = 0.2;
-          L.base_ms += a * (ms - L.base_ms); L.base_peak += a * (pk - L.base_peak); L.base_run += a * (run - L.base_run);
+          const b = StartMonitor.REC_A;
           L.rec_ms += b * (ms - L.rec_ms); L.rec_peak += b * (pk - L.rec_peak); L.rec_run += b * (run - L.rec_run);
         }
-        const slow = L.n > 30 && ms > 2.0 * L.base_ms + 150;
+        const slow = L.n > StartMonitor.LEARN_N && ms > 2.0 * L.base_ms + 150;
         if (slow) { r.flags |= STF.SLOW; L.slow_streak++; } else L.slow_streak = 0;
       }
       this.rec = r;
     }
   }
+  StartMonitor.LEARN_N = 80; StartMonitor.REC_A = 0.1;
   const HEALTH_NAMES = { '-1': 'Learning', 0: 'Good', 1: 'Watch', 2: 'Bad' };
 
   const FC = { ST, STATE_NAMES, SRC, SRC_NAMES, ALERT_CODES, ALERT_TEXT, CRITICAL, AL, SF, CF, TE,

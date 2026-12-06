@@ -435,7 +435,7 @@ function renderComp(s) {
   if (!h) return;
   const [name, col] = H_UI[h.h] || H_UI['-1'];
   $('compDot').style.background = col;
-  $('compTxt').textContent = h.h === -1 && h.fails === 0 ? `${name} (${Math.min(h.n, 30)}/30 starts)`
+  $('compTxt').textContent = h.h === -1 && h.fails === 0 ? `${name} (${Math.min(h.n, h.learn_n || 80)}/${h.learn_n || 80} starts)`
     : `${name}${h.n ? ` · starts in ${(h.rec_ms / 1000).toFixed(2)} s (normal ${(h.base_ms / 1000).toFixed(2)} s)` : ''}`;
 }
 async function loadStarts() { try { startsData = await API.starts(); drawStarts(); } catch (e) {} }
@@ -445,10 +445,11 @@ function drawStarts() {
   const h = d.health, days = d.daily || [], rec = (d.recent || []).slice(-12).reverse();
   const tday = { st: days.map(() => 1), step: 86400, ms: days.map((r) => r[3] / 1000), msmax: days.map((r) => r[4] / 1000), run: days.map((r) => r[6] / 100) };
   const note = h.h === 2 ? (h.fails ? 'A start failed recently (current stayed high, then the overload tripped or the controller cut it). If it keeps happening, check the start relay / capacitor on the compressor.' : 'Several slow starts in a row. Usually the start relay or capacitor wearing out; low wall voltage can do it too.')
-    : h.h === 1 ? 'Starts are drifting from normal. Worth keeping an eye on.' : h.h === 0 ? 'Starts look like they always have.' : 'Learning what normal looks like from the first 30 starts.';
+    : h.h === 1 ? 'Starts are clearly slower than when it learned normal (more than its usual start-to-start variation). Worth keeping an eye on; no phone alert for this.' : h.h === 0 ? 'Starts look like they did when it learned normal.' : `Learning what normal looks like from the first ${h.learn_n || 80} starts (about 4 days). After that, normal stays fixed so a slow decline shows up.`;
   const row = (r) => { const dt = r[0] > 1e9 ? dayClock(r[0] * 1000) : '--'; const f = r[5] & 1 ? '<b style="color:var(--bad)">failed</b>' : r[5] & 2 ? 'slow' : ''; return `<tr><td>${esc(dt)}</td><td>${(r[2] / 1000).toFixed(2)} s</td><td>${(r[1] / 100).toFixed(1)} A</td><td>${(r[4] / 100).toFixed(2)} A</td><td>${f}</td></tr>`; };
   body.innerHTML = `<p class="muted small" style="margin:10px 0">${esc(note)}</p>
     <dl class="kv"><dt>Start time, recent / normal</dt><dd>${(h.rec_ms / 1000).toFixed(2)} / ${(h.base_ms / 1000).toFixed(2)} s</dd>
+    ${h.n >= (h.learn_n || 80) ? `<dt>Normal variation / Watch above</dt><dd>±${((h.sd_ms || 0) / 1000).toFixed(2)} / ${((h.watch_ms || 0) / 1000).toFixed(2)} s</dd>` : ''}
     <dt>Peak, recent / normal</dt><dd>${(d.rec_peak || 0).toFixed(1)} / ${(d.base_peak || 0).toFixed(1)} A</dd>
     <dt>Running current, recent / normal</dt><dd>${(h.rec_run || 0).toFixed(2)} / ${(h.base_run || 0).toFixed(2)} A</dd>
     <dt>Failed starts (all time)</dt><dd>${h.fails}</dd><dt>Starts learned</dt><dd>${h.n}</dd></dl>
@@ -456,7 +457,7 @@ function drawStarts() {
     <div class="cardh" style="margin-top:10px">Running current by day</div><div class="fig short" id="runFig"><svg></svg></div>` : ''}
     <table class="mini" style="margin-top:12px"><tr><th>Recent starts</th><th>time</th><th>peak</th><th>running</th><th></th></tr>${rec.map(row).join('')}</table>
     ${d.lowres ? '<p class="muted small">Low-resolution mode (10 readings a second): start times are rounded to 0.1 s.</p>' : ''}
-    <p class="muted small" style="margin:10px 0 6px">Replaced the start relay or capacitor? Reset so it learns the new normal.</p>
+    <p class="muted small" style="margin:10px 0 6px">Replaced the start relay or capacitor? Reset so it learns the new normal (otherwise normal never changes).</p>
     <div class="row"><button type="button" data-c="health_reset" class="warn">Reset learning</button></div>`;
   if (days.length > 1) {
     chart($('stFig'), tday, { series: [{ k: 'msmax', c: 'var(--defrost)', w: 1.2 }, { k: 'ms', c: 'var(--acc)', w: 2 }], min: 0, minSpan: 0.3, unit: 's', lastLabel: 'today' });

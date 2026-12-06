@@ -51,6 +51,7 @@ struct Stats {
   std::vector<double> defrost_wall_min;
   double test_end_h = -1;
   int starts = 0, failed_starts = 0, slow_starts = 0, health_end = -1;
+  double watch_first_h = -1, learned_h = -1;
   double first_start_ms = -1, last_start_ms = -1;
   int test_end_reason = 0;
 };
@@ -151,6 +152,8 @@ static Stats runScenario(const Scenario& sc, Controller& c, FreezerModel& m, con
         if (sm.sample(m.startAmps(since_on), false, 1.0 / 60) && (sm.last().flags & SF_FAILED)) { st.starts++; st.failed_starts++; }
       } else if (o.comp) since_on += 1.0;
       st.health_end = sm.health();
+      if (st.health_end == 1 && st.watch_first_h < 0) st.watch_first_h = h;
+      if (st.learned_h < 0 && sm.L.n >= StartMonitor::LEARN_N) st.learned_h = h;
       comp = o.comp;
       heat = o.heater;
       if (comp && heat) st.interlock_violations++;
@@ -372,15 +375,35 @@ int main(int argc, char** argv) {
       r.check(s.failed_starts >= 1 && ever(s, "COMP_START"), "start monitor missed the failed starts");
     }});
 
-  scs.push_back({"hard_start", "Start relay going bad: starts take 5x longer from day 3", 96, noop,
-    {fault(48, "hard starting", [](Faults& f) { f.start_slow = 5; })}, 48,
+  scs.push_back({"hard_start", "Start relay going bad: starts take 5x longer from day 6", 168, noop,
+    {fault(120, "hard starting", [](Faults& f) { f.start_slow = 5; })}, 120,
     [](const Stats& s, const Controller& c, const FreezerModel&, Result& r) {
       basics(s, r);
       r.check(s.first_start_ms > 200 && s.first_start_ms < 700, "normal start time looks wrong");
       r.check(s.last_start_ms > 1200, "slow starts not measured");
       r.check(ever(s, "COMP_START") && s.health_end == 2, "hard starting not flagged");
-      r.check(firstAlert(s, "COMP_START") > 48 && firstAlert(s, "COMP_START") < 58, "hard-start alert timing off");
+      r.check(firstAlert(s, "COMP_START") > 120 && firstAlert(s, "COMP_START") < 130, "hard-start alert timing off");
       noSpuriousAlerts(s, r, {"COMP_START"});
+    }});
+
+  scs.push_back({"start_slow_creep", "Starts slow down 10% a day after learning (1.0x to 1.5x)", 264, noop,
+    {fault(120, "starts 1.1x", [](Faults& f) { f.start_slow = 1.1; }), fault(144, "1.2x", [](Faults& f) { f.start_slow = 1.2; }),
+     fault(168, "1.3x", [](Faults& f) { f.start_slow = 1.3; }), fault(192, "1.4x", [](Faults& f) { f.start_slow = 1.4; }),
+     fault(216, "1.5x", [](Faults& f) { f.start_slow = 1.5; })}, 120,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(s.learned_h > 0 && s.learned_h < 120, "learning took too long");
+      r.check(s.watch_first_h > 144 && s.watch_first_h < 200, "gradual slowdown not caught by about 1.3x");
+      r.check(s.health_end == 1, "should be on Watch at 1.5x (not Bad: no alert for a mild slowdown)");
+      noSpuriousAlerts(s, r, {});
+    }});
+
+  scs.push_back({"start_health_quiet", "10 normal days: start health must stay Good (no false Watch)", 240, noop, {}, 0,
+    [](const Stats& s, const Controller&, const FreezerModel&, Result& r) {
+      basics(s, r);
+      r.check(s.learned_h > 0, "never finished learning");
+      r.check(s.watch_first_h < 0 && s.health_end == 0, "false Watch on a healthy compressor");
+      noSpuriousAlerts(s, r, {});
     }});
 
   scs.push_back({"comp_relay_stuck", "Compressor relay welds shut on day 1", 36, noop,
@@ -585,8 +608,8 @@ int main(int argc, char** argv) {
            sc.name.c_str(), r.fails.empty() ? "PASS" : "FAIL", st.defrosts, avg_def, st.min_cab,
            st.max_cab, st.max_frost, c.baseline().on_s / 60, c.baseline().off_s / 60,
            c.baseline().cycles);
-    if (st.starts) printf("    starts %d (failed %d, slow %d), start time %.0f -> %.0f ms, health %s\n", st.starts,
-                          st.failed_starts, st.slow_starts, st.first_start_ms, st.last_start_ms, StartMonitor::healthName(st.health_end));
+    if (st.starts) printf("    starts %d (failed %d, slow %d), start time %.0f -> %.0f ms, health %s, learned at %.0f h, first Watch %.1f h\n", st.starts,
+                          st.failed_starts, st.slow_starts, st.first_start_ms, st.last_start_ms, StartMonitor::healthName(st.health_end), st.learned_h, st.watch_first_h);
     for (int i = 0; i < AL_COUNT; i++)
       if (st.ever[i]) printf("    alert %-18s first at %.2f h\n", alertCode((Alert)i), st.first_alert_h[i]);
     for (auto& f : r.fails) printf("    !! %s\n", f.c_str());

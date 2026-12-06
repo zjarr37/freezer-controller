@@ -118,7 +118,7 @@
     closeDay() { this.days.push(this.dayRow(this.dacc)); if (this.days.length > 365) this.days.shift(); }
     stateJson() {
       const L = this.mon.L;
-      return { h: this.mon.health(), n: L.n, base_ms: Math.round(L.base_ms), rec_ms: Math.round(L.rec_ms), base_run: r2(L.base_run), rec_run: r2(L.rec_run), fails: L.fails };
+      return { h: this.mon.health(), n: L.n, learn_n: FC.StartMonitor.LEARN_N, base_ms: Math.round(L.base_ms), sd_ms: Math.round(L.base_sd_ms), watch_ms: Math.round(this.mon.watchMs()), rec_ms: Math.round(L.rec_ms), base_run: r2(L.base_run), rec_run: r2(L.rec_run), fails: L.fails };
     }
     json() {
       const L = this.mon.L;
@@ -151,9 +151,9 @@
       this.hist = new History(); this.starts = new StartLog(); this.sinceOn = 99; this.events = []; this.prevMask = 0; this.prevState = FC.ST.STARTUP;
       this.prevTest = false; this.prevDoorOpens = 0; this.bb = null; this.resetReason = 'poweron';
       this.outageUntil = -1; this.saved = JSON.parse(JSON.stringify(this.c.p));
-      this.epoch0 = Date.now() - 3 * 86400 * 1000;
+      this.epoch0 = Date.now() - 5 * 86400 * 1000;
       this.log('info', 'Simulated freezer powered on');
-      for (let i = 0; i < 3 * 86400; i++) this.stepOnce();  // 3 days of history, baseline learned
+      for (let i = 0; i < 5 * 86400; i++) this.stepOnce();  // 5 days of history: baseline and start health learned
       this.log('info', 'Demo ready: 3 days of simulated history');
     }
 
@@ -399,7 +399,7 @@
     return { type: 'freezer-backup', v: 1, fw: '1.2.0-demo', t: Math.floor(sim.now() / 1000), settings: st,
       cal: { cab_r25: 2700, cab_beta: 3950, evap_r25: 2700, evap_beta: 3950, cab_ice_r: 0, evap_ice_r: 0, door_closed_mv: 2712, door_ajar_mv: 2610 },
       baseline: Object.assign({}, sim.c.p.bl),
-      health: { n: L.n, base_ms: L.base_ms, base_peak: L.base_peak, base_run: L.base_run, rec_ms: L.rec_ms, rec_peak: L.rec_peak, rec_run: L.rec_run } };
+      health: { n: L.n, base_ms: L.base_ms, base_sd_ms: L.base_sd_ms, base_peak: L.base_peak, base_run: L.base_run, rec_ms: L.rec_ms, rec_peak: L.rec_peak, rec_run: L.rec_run } };
   }
   function restore(o) {
     if (!o || o.type !== 'freezer-backup') return { ok: false, msg: "That isn't a freezer backup file" };
@@ -407,7 +407,7 @@
     for (const k in (o.settings || {})) if (!SECRET.includes(k) && k in sim.settings) st[k] = o.settings[k];
     saveSettings(st);
     if (o.baseline && o.baseline.on_s > 0) sim.c.restoreBaseline(o.baseline);
-    if (o.health) Object.assign(sim.starts.mon.L, o.health);
+    if (o.health) { const L = Object.assign(sim.starts.mon.L, o.health); L.base_m2 = L.n > 1 ? (L.base_sd_ms || 0) ** 2 * (L.n - 1) : 0; }
     sim.log('info', 'Settings restored from a backup');
     return { ok: true, msg: 'Restored (settings, calibration, baseline). WiFi, phone topic and passwords were left as they are' };
   }
