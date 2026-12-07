@@ -1,10 +1,14 @@
 // Tiered history: every second for 15 minutes (RAM only), then minute,
 // 10-minute, hourly and daily buckets going back two years.
 //
-// RAM is the tight resource (WiFi + HTTPS need ~100 KB of the ~205 KB free),
-// so only the seconds ring lives in RAM. The four bucket tiers are flash files,
-// written one bucket at a time: minute points are committed every 10 minutes,
-// the coarser tiers as each bucket finishes. Coarse buckets keep min, max and
+// RAM is the tight resource, so only the seconds ring lives in RAM. The four
+// bucket tiers are flash files, and they're APPEND-ONLY: overwriting the middle
+// of a LittleFS file rewrites everything after it (slow: it once blocked long
+// enough to trip the watchdog). Each tier is two files, "old" and "current";
+// points are appended to current, and when it holds a full tier's worth, old is
+// deleted and current becomes old. So each tier keeps between 1x and 2x its
+// length. Minute points are committed every 10 minutes, coarser tiers as each
+// bucket finishes. Coarse buckets keep min, max and
 // average so short excursions don't vanish, plus compressor duty and the
 // average current drawn by the compressor and the heater (for energy).
 //
@@ -37,14 +41,14 @@ static const int SEC_LEN = 15 * 60;  // 15 minutes of seconds
 static const int NT = 4;
 static const int T_LEN[NT] = {24 * 60, 8 * 24 * 6, 92 * 24, 730};
 static const uint32_t T_PERIOD[NT] = {60, 600, 3600, 86400};
-static const char* T_FILE[NT] = {"/hmin.bin", "/h10m.bin", "/hhour.bin", "/hday.bin"};
-static const char* T_FILE_SIM[NT] = {"/smin.bin", "/s10m.bin", "/shour.bin", "/sday.bin"};  // sim mode keeps its own
+static const char* T_TAG[NT] = {"min", "10m", "hour", "day"};
 
 static SecPt* sec = nullptr;
 static int sec_head = 0, sec_count = 0;
-static File tf[NT];
+static File fOld[NT], fCur[NT];
 static bool t_ok[NT] = {false, false, false, false};
-static int t_head[NT] = {0}, t_count[NT] = {0};
+static int nOld[NT] = {0}, nCur[NT] = {0};
+static char nameOld[NT][16], nameCur[NT][16];
 static Acc t_acc[NT];
 static uint32_t t_t[NT] = {0};  // seconds into the current bucket
 
@@ -69,56 +73,56 @@ bool histBegin() {
 
 // ------------------------------------------------------------------ tier files
 
-static void writeHdr(int i) {
-  int32_t hdr[3] = {(int32_t)C_MAGIC, t_head[i], t_count[i]};
-  tf[i].seek(0);
-  tf[i].write((const uint8_t*)hdr, sizeof hdr);
-  tf[i].flush();
-}
-
-// Opens (or creates) a tier file. Called from histLoad, once sim mode is known.
+// Opens a tier's two files. Called from histLoad, once sim mode is known.
 static void openTier(int i, bool sim) {
-  const char* name = sim ? T_FILE_SIM[i] : T_FILE[i];
-  const size_t want = 12 + sizeof(Pt) * T_LEN[i];
-  File f = LittleFS.open(name, "r+");
-  int32_t hdr[3] = {0, 0, 0};
-  bool good = f && f.size() == want && f.read((uint8_t*)hdr, sizeof hdr) == sizeof hdr && hdr[0] == (int32_t)C_MAGIC &&
-              hdr[1] >= 0 && hdr[1] < T_LEN[i] && hdr[2] >= 0 && hdr[2] <= T_LEN[i];
-  if (!good) {  // create it full size, empty
-    if (f) f.close();
-    f = LittleFS.open(name, "w+");
-    if (!f) return;
-    hdr[0] = (int32_t)C_MAGIC; hdr[1] = 0; hdr[2] = 0;
-    f.write((const uint8_t*)hdr, sizeof hdr);
-    uint8_t zero[256] = {0};
-    for (size_t left = want - 12; left;) { size_t k = left < sizeof zero ? left : sizeof zero; f.write(zero, k); left -= k; }
-    f.flush();
-  }
-  tf[i] = f;
-  t_head[i] = hdr[1];
-  t_count[i] = hdr[2];
+  snprintf(nameOld[i], sizeof nameOld[i], "/%c%s_a.bin", sim ? 's' : 'h', T_TAG[i]);
+  snprintf(nameCur[i], sizeof nameCur[i], "/%c%s_b.bin", sim ? 's' : 'h', T_TAG[i]);
+  fOld[i] = LittleFS.open(nameOld[i], "r");
+  nOld[i] = fOld[i] ? (int)(fOld[i].size() / sizeof(Pt)) : 0;
+  if (nOld[i] > T_LEN[i]) nOld[i] = T_LEN[i];
+  fCur[i] = LittleFS.open(nameCur[i], "a+");
+  if (!fCur[i]) return;
+  nCur[i] = (int)(fCur[i].size() / sizeof(Pt));
+  if (nCur[i] > T_LEN[i]) nCur[i] = T_LEN[i];
   t_ok[i] = true;
 }
 
-static Pt readPt(int i, int slot) {
+static int tierCount(int i) { return nOld[i] + nCur[i]; }
+
+// k = index from the oldest stored point
+static Pt readPt(int i, int k) {
   Pt c;
   memset(&c, 0, sizeof c);
   c.cab10 = c.cmin10 = c.cmax10 = c.evap10 = c.emax10 = NO_T; c.amps20 = c.ac50 = c.ah50 = 255; c.flags = 2;
   if (!t_ok[i]) return c;
-  tf[i].seek(12 + slot * sizeof(Pt));
-  tf[i].read((uint8_t*)&c, sizeof c);
+  File& f = k < nOld[i] ? fOld[i] : fCur[i];
+  int at = k < nOld[i] ? k : k - nOld[i];
+  if (!f) return c;
+  f.seek(at * sizeof(Pt));
+  f.read((uint8_t*)&c, sizeof c);
   return c;
 }
 
-// commit: write the header and flush now. Minute points commit every 10th one
-// (fewer flash writes; a power cut loses at most 10 minutes of minute detail).
+static void commitTier(int i) { if (t_ok[i]) fCur[i].flush(); }
+
+// Appends one point. commit: flush to flash now (minute points: every 10th).
 static void pushPt(int i, const Pt& c, bool commit) {
   if (!t_ok[i]) return;
-  tf[i].seek(12 + t_head[i] * sizeof(Pt));
-  tf[i].write((const uint8_t*)&c, sizeof c);
-  t_head[i] = (t_head[i] + 1) % T_LEN[i];
-  if (t_count[i] < T_LEN[i]) t_count[i]++;
-  if (commit) writeHdr(i);
+  if (nCur[i] >= T_LEN[i]) {  // current is full: it becomes old, start a new current
+    fCur[i].flush();
+    fCur[i].close();
+    if (fOld[i]) fOld[i].close();
+    LittleFS.remove(nameOld[i]);
+    LittleFS.rename(nameCur[i], nameOld[i]);
+    fOld[i] = LittleFS.open(nameOld[i], "r");
+    nOld[i] = fOld[i] ? nCur[i] : 0;
+    fCur[i] = LittleFS.open(nameCur[i], "a+");
+    nCur[i] = 0;
+    if (!fCur[i]) { t_ok[i] = false; return; }
+  }
+  fCur[i].write((const uint8_t*)&c, sizeof c);
+  nCur[i]++;
+  if (commit) fCur[i].flush();
 }
 
 // Remembers when the tiers were last committed and where each bucket was, so
@@ -183,7 +187,7 @@ void histAdd(const Sample& s) {
     accAdd(t_acc[i], s);
     if (++t_t[i] >= T_PERIOD[i]) {
       t_t[i] = 0;
-      bool commit = i > 0 || t_head[i] % 10 == 9;
+      bool commit = i > 0 || nCur[i] % 10 == 9;
       pushPt(i, ptFrom(t_acc[i]), commit);
       t_acc[i] = Acc();
       if (i == 0 && commit) savePhases();
@@ -208,7 +212,7 @@ void histTimeSync(uint32_t now) {
   for (int i = 0; i < NT; i++) {
     uint32_t n = (saved_t[i] + gap) / T_PERIOD[i];
     for (uint32_t k = 0; k < n && k < (uint32_t)T_LEN[i]; k++) pushPt(i, c, false);
-    if (t_ok[i]) writeHdr(i);
+    commitTier(i);
     t_t[i] = (saved_t[i] + gap) % T_PERIOD[i];
   }
 }
@@ -241,14 +245,14 @@ static TierSnap snap(int id) {
   TierSnap t;
   t.id = id;
   if (id == T_SEC) { t.len = SEC_LEN; t.head = sec_head; t.count = sec_count; t.period = 1; t.phase = 0; }
-  else { int c = id - T_MIN; t.len = T_LEN[c]; t.head = t_head[c]; t.count = t_count[c]; t.period = T_PERIOD[c]; t.phase = t_t[c]; }
+  else { int c = id - T_MIN; t.len = 2 * T_LEN[c]; t.head = 0; t.count = tierCount(c); t.period = T_PERIOD[c]; t.phase = t_t[c]; }
   return t;
 }
 
 // i = index from the oldest point in the snapshot
 static U getPoint(const TierSnap& t, int i) {
   U u;
-  int slot = (t.head - t.count + i + 2 * t.len) % t.len;
+  int slot = t.id == T_SEC ? (t.head - t.count + i + 2 * t.len) % t.len : i;
   if (t.id == T_SEC) {
     const SecPt& p = sec[slot];
     uint8_t st = p.bits >> 4;
@@ -368,15 +372,15 @@ void histQuery(double a, double b, int n, JsonOut& o) {
 void histSave() {
   if (simActive || !synced) return;
   Lock l;
-  if (t_ok[0]) writeHdr(0);
+  commitTier(0);
   savePhases();
 }
 
 void histLoad() {
   // older formats
-  LittleFS.remove("/hist3.bin");
-  LittleFS.remove("/hist4.bin");
-  LittleFS.remove("/hist5.bin");
+  static const char* OLD[] = {"/hist3.bin", "/hist4.bin", "/hist5.bin", "/hmin.bin", "/h10m.bin", "/hhour.bin", "/hday.bin",
+                              "/smin.bin", "/s10m.bin", "/shour.bin", "/sday.bin"};
+  for (const char* o : OLD) LittleFS.remove(o);
   for (int i = 0; i < NT; i++) openTier(i, net.sim_mode);
   if (net.sim_mode) return;
   File f = LittleFS.open("/hist6.bin", "r");
