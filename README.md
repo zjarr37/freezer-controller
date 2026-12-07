@@ -61,7 +61,7 @@ The baseline (used if sensors die) learns passively from the start and is ready 
 
 ## First-time WiFi
 
-With no saved network, the board starts a WiFi network called **Freezer-Setup** (password `freezer123`). Join it from your phone, and the setup page opens (or go to `192.168.4.1/setup`). Enter your home WiFi. After that the app is at **http://freezer.local** (or the IP shown in the app's Health card and on your router). The freezer keeps running during all of this.
+With no saved network, the board starts a WiFi network called **Freezer-Setup** (password `freezer123`). Once your WiFi is saved it never opens on its own again, even if your router is down (it just keeps retrying). To change networks later, hold the door-box button or the board's **BOOT** button for 5 seconds: the setup network opens for 15 minutes. Join it from your phone, and the setup page opens (or go to `192.168.4.1/setup`). Enter your home WiFi. After that the app is at **http://freezer.local** (or the IP shown in the app's Health card and on your router). The freezer keeps running during all of this.
 
 ## Phone alerts (ntfy)
 

@@ -605,7 +605,13 @@ static const char SETUP_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html><head><meta
 <style>body{font:17px system-ui;margin:0;padding:24px;background:#0a1520;color:#e4edf5}form{max-width:420px;margin:auto}input,button{width:100%;font-size:17px;padding:12px;margin:8px 0 16px;border-radius:10px;border:1px solid #21364b;background:#112131;color:#e4edf5;box-sizing:border-box}button{background:#2f7fd6;border:0;font-weight:600}a{color:#6aa9ec}</style></head>
 <body><form method="post" action="/setup"><h2>Freezer WiFi setup</h2><label>Network name<input name="s" autocomplete="off" autocapitalize="off"></label><label>Password<input name="p" type="password"></label><button>Save and connect</button><p>The freezer keeps running while you do this. <a href="/">Open the app</a></p></form></body></html>)HTML";
 
+// The setup network only opens when no home WiFi is saved, or when you hold the
+// door-box button (or the board's BOOT button) for 5 s. It closes after 15 min
+// once a home network is saved. During a router outage the board just keeps
+// retrying your WiFi instead of opening it.
+static uint32_t apUntil = 0;
 static void startAP() {
+  if (apMode) return;
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(SETUP_AP_NAME, SETUP_AP_PASS);
   dns.start(53, "*", WiFi.softAPIP());
@@ -827,8 +833,9 @@ void netBegin() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(wifiSsid, wifiPass);
     for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) delay(500);
-  }
-  if (WiFi.status() != WL_CONNECTED) startAP();
+    if (WiFi.status() != WL_CONNECTED)
+      addEvent(EV_INFO, "Can't reach WiFi '%s' yet; will keep trying. Hold the button 5 s for the setup network", wifiSsid);
+  } else startAP();
   lastWifiTry = millis();
 
   configTzTime(TZ_STRING, "pool.ntp.org", "time.nist.gov");
@@ -884,11 +891,24 @@ void netLoop() {
   static uint32_t lastCheck = 0;
   if (millis() - lastCheck < 1000) return;
   lastCheck = millis();
+  // Hold either button 5 s: open the setup network for 15 minutes.
+  static uint8_t heldS = 0;
+  bool pressed = digitalRead(PIN_BUTTON) == LOW || digitalRead(0) == LOW;  // GPIO0 = BOOT button
+  heldS = pressed ? (heldS < 255 ? heldS + 1 : 255) : 0;
+  if (heldS == 5) {
+    startAP();
+    apUntil = millis() + 15 * 60000UL;
+    addEvent(EV_INFO, "Setup network open for 15 minutes (button held)");
+  }
+  if (apMode && wifiSsid[0] && apUntil && (int32_t)(millis() - apUntil) > 0) {
+    dns.stop(); WiFi.softAPdisconnect(true); WiFi.mode(WIFI_STA); apMode = false; apUntil = 0;
+    addEvent(EV_INFO, "Setup network closed");
+  }
   bool up = WiFi.status() == WL_CONNECTED;
   if (up && !wifiUp) {
     strlcpy(ipStr, WiFi.localIP().toString().c_str(), sizeof ipStr);
     addEvent(EV_INFO, "WiFi connected (%s)", ipStr);
-    if (apMode) { dns.stop(); WiFi.softAPdisconnect(true); WiFi.mode(WIFI_STA); apMode = false; }
+    if (apMode && !apUntil) { dns.stop(); WiFi.softAPdisconnect(true); WiFi.mode(WIFI_STA); apMode = false; }
   }
   if (!up && wifiUp) addEvent(EV_INFO, "WiFi lost");
   wifiUp = up;

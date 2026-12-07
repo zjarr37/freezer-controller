@@ -249,6 +249,7 @@ void hwBegin() {
   pinMode(PIN_RELAY_HEAT, OUTPUT);
   hwAllOff();
   pinMode(PIN_BUTTON, INPUT_PULLUP);
+  pinMode(0, INPUT_PULLUP);  // BOOT button, also opens the WiFi setup network when held
 #if USE_ADC_DMA
   dmaOk = dmaBegin();
   if (!dmaOk)
