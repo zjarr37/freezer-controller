@@ -97,18 +97,31 @@ static void openTier(int i, bool sim) {
 
 static int tierCount(int i) { return nOld[i] + nCur[i]; }
 
+// Read cache: queries walk points in order, so read 64 at a time (1 KB) instead
+// of one 16-byte seek+read per point (each of which pulled a whole 4 KB buffer
+// from flash; a 24 h chart took long enough to starve the control task).
+static Pt rc[64];
+static int rcTier = -1, rcStart = 0, rcN = 0;
+static void rcInvalidate() { rcTier = -1; }
+
 // k = index from the oldest stored point
 static Pt readPt(int i, int k) {
+  if (rcTier == i && k >= rcStart && k < rcStart + rcN) return rc[k - rcStart];
   Pt c;
   memset(&c, 0, sizeof c);
   c.cab10 = c.cmin10 = c.cmax10 = c.evap10 = c.emax10 = NO_T; c.amps20 = c.ac50 = c.ah50 = 255; c.flags = 2;
   if (!t_ok[i]) return c;
-  File& f = k < nOld[i] ? fOld[i] : fCur[i];
-  int at = k < nOld[i] ? k : k - nOld[i];
-  if (!f) return c;
+  bool old = k < nOld[i];
+  File& f = old ? fOld[i] : fCur[i];
+  int at = old ? k : k - nOld[i];
+  int avail = (old ? nOld[i] : nCur[i]) - at;  // stay within one file
+  if (!f || avail <= 0) return c;
+  int n = avail < 64 ? avail : 64;
   f.seek(at * sizeof(Pt));
-  f.read((uint8_t*)&c, sizeof c);
-  return c;
+  int got = (int)(f.read((uint8_t*)rc, n * sizeof(Pt)) / sizeof(Pt));
+  if (got <= 0) { rcInvalidate(); return c; }
+  rcTier = i; rcStart = k; rcN = got;
+  return rc[0];
 }
 
 static void commitTier(int i) { if (t_ok[i]) fCur[i].flush(); }
@@ -116,6 +129,7 @@ static void commitTier(int i) { if (t_ok[i]) fCur[i].flush(); }
 // Appends one point. commit: flush to flash now (minute points: every 10th).
 static void pushPt(int i, const Pt& c, bool commit) {
   if (!t_ok[i]) return;
+  rcInvalidate();
   if (nCur[i] >= T_LEN[i]) {  // current is full: it becomes old, start a new current
     fCur[i].flush();
     fCur[i].close();
@@ -351,6 +365,7 @@ void histQuery(double a, double b, int n, JsonOut& o) {
   }
   int cnt = i_new - i_old + 1;
   if (cnt < 0) cnt = 0;
+  rcInvalidate();
   int k = cnt > n ? (cnt + n - 1) / n : 1;
   int nb = cnt ? (cnt + k - 1) / k : 0;
   bool mm = t.id >= T_10M || k > 1;
@@ -382,6 +397,7 @@ void histQuery(double a, double b, int n, JsonOut& o) {
         }
         if (t.id == T_SEC) xSemaphoreGiveRecursive(g_lock);
       }
+      vTaskDelay(1);  // let other tasks in between batches
       for (int b2 = 0; b2 < m; b2++) {
         if (j + b2) o.str(",");
         const U& u = batch[b2];

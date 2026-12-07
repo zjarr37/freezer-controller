@@ -686,7 +686,6 @@ static String statusText() {
 static void handlePhoneCommand(String msg) {
   msg.trim();
   msg.toLowerCase();
-  addEvent(EV_INFO, "Phone command: %s", msg.c_str());
   String r;
   if (msg == "status" || msg == "?") r = statusText();
   else if (msg == "defrost") { Lock l; r = ctl.cmdDefrost() ? "Defrost starting." : String("Can't: ") + ctl.lastRefusal(); }
