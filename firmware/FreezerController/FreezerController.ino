@@ -280,6 +280,7 @@ void loop() {
   static uint32_t lastMem = 0;
   if (millis() < 600000UL && millis() - lastMem > 60000UL) { lastMem = millis(); memReport("running"); }
   if (!safeMode) netLoop();
+  histPump();
 
   static uint32_t lastDisp = 0;
   if (millis() - lastDisp >= 1000) { lastDisp = millis(); displayUpdate(); }

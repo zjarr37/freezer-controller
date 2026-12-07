@@ -121,7 +121,8 @@ void addEvent(uint8_t kind, const char* fmt, ...);
 bool histBegin();                 // allocates ~100 KB
 void histAdd(const Sample& s);    // once a second (lock held)
 void histQuery(double a_ago, double b_ago, int n, JsonOut& o);  // /api/history (window in seconds ago)
-void histTimeSync(uint32_t epoch); // once the clock is known (0 = never): fills the off-time gap
+void histTimeSync(uint32_t epoch); // once the clock is known (0 = never): fills the off-time gap (loop task)
+void histPump();                  // loop task: writes finished buckets to flash
 bool histSynced();
 int histDoors24h();
 void histSave();

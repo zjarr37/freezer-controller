@@ -15,6 +15,11 @@
 // Queries ask for a time window in "seconds ago" (a = older edge, b = newer
 // edge). The finest tier that reaches back to a is used, merged down to at
 // most n points, and streamed out in pieces so no big string is built.
+//
+// Threads: the control task only touches RAM here (seconds ring, bucket
+// accumulators). Finished buckets go into a small queue, and the loop task
+// (histPump) writes them to flash, the same task that answers queries, so the
+// control task never waits on flash.
 #include "app.h"
 #include <LittleFS.h>
 
@@ -45,6 +50,8 @@ static const char* T_TAG[NT] = {"min", "10m", "hour", "day"};
 
 static SecPt* sec = nullptr;
 static int sec_head = 0, sec_count = 0;
+struct QItem { uint8_t tier; uint8_t commit; Pt p; };
+static QueueHandle_t q = nullptr;
 static File fOld[NT], fCur[NT];
 static bool t_ok[NT] = {false, false, false, false};
 static int nOld[NT] = {0}, nCur[NT] = {0};
@@ -68,7 +75,8 @@ static uint8_t a50(double v) { if (v < 0 || isnan(v)) return 255; long x = lroun
 
 bool histBegin() {
   sec = (SecPt*)calloc(SEC_LEN, sizeof(SecPt));
-  return sec != nullptr;
+  q = xQueueCreate(16, sizeof(QItem));
+  return sec != nullptr && q != nullptr;
 }
 
 // ------------------------------------------------------------------ tier files
@@ -187,34 +195,48 @@ void histAdd(const Sample& s) {
     accAdd(t_acc[i], s);
     if (++t_t[i] >= T_PERIOD[i]) {
       t_t[i] = 0;
-      bool commit = i > 0 || nCur[i] % 10 == 9;
-      pushPt(i, ptFrom(t_acc[i]), commit);
+      QItem it;
+      it.tier = i;
+      it.commit = 0;
+      it.p = ptFrom(t_acc[i]);
+      if (q) xQueueSend(q, &it, 0);  // written to flash by histPump (loop task)
       t_acc[i] = Acc();
-      if (i == 0 && commit) savePhases();
     }
+  }
+}
+
+// Loop task: writes finished buckets to flash.
+void histPump() {
+  QItem it;
+  while (q && xQueueReceive(q, &it, 0) == pdTRUE) {
+    bool commit = it.tier > 0 || nCur[it.tier] % 10 == 9;
+    pushPt(it.tier, it.p, commit);
+    if (it.tier == 0 && commit) savePhases();
   }
 }
 
 // Called once the clock is known (epoch), or with 0 if it never comes.
 // Fills the time the board was off (since the last save) with "no data".
+// Runs in the loop task (it owns the files); only the phase update takes the lock.
 void histTimeSync(uint32_t now) {
-  Lock l;
   if (synced) return;
-  synced = true;
-  if (!now || !saved_epoch || now <= saved_epoch) return;
   uint32_t up = (uint32_t)(uptimeMs() / 1000);
-  if (now - saved_epoch <= up) return;
-  uint32_t gap = now - saved_epoch - up;  // off time (plus up to 10 min that wasn't committed yet)
-  if (gap > 3u * 365 * 86400) return;     // clock nonsense
-  Acc out; out.flags = 2;
-  Pt c = ptFrom(out);
-  c.ac50 = c.ah50 = 255;
-  for (int i = 0; i < NT; i++) {
-    uint32_t n = (saved_t[i] + gap) / T_PERIOD[i];
-    for (uint32_t k = 0; k < n && k < (uint32_t)T_LEN[i]; k++) pushPt(i, c, false);
-    commitTier(i);
-    t_t[i] = (saved_t[i] + gap) % T_PERIOD[i];
+  bool fill = now && saved_epoch && now > saved_epoch && now - saved_epoch > up && now - saved_epoch - up <= 3u * 365 * 86400;
+  uint32_t gap = fill ? now - saved_epoch - up : 0;  // off time (plus up to 10 min that wasn't committed yet)
+  if (fill) {
+    Acc out; out.flags = 2;
+    Pt c = ptFrom(out);
+    c.ac50 = c.ah50 = 255;
+    for (int i = 0; i < NT; i++) {
+      uint32_t n = (saved_t[i] + gap) / T_PERIOD[i];
+      for (uint32_t k = 0; k < n && k < (uint32_t)T_LEN[i]; k++) pushPt(i, c, false);
+      commitTier(i);
+    }
   }
+  Lock l;
+  if (fill)
+    for (int i = 0; i < NT; i++) t_t[i] = (saved_t[i] + gap) % T_PERIOD[i];
+  synced = true;
 }
 bool histSynced() { return synced; }
 
@@ -345,16 +367,19 @@ void histQuery(double a, double b, int n, JsonOut& o) {
       U batch[25];
       int m = nb - j < 25 ? nb - j : 25;
       {
-        Lock l;
-        for (int q = 0; q < m; q++) {
-          int s0 = i_old + (j + q) * k, s1 = s0 + k;
+        // The seconds ring is written by the control task: lock for it. File
+        // tiers belong to this (loop) task: no lock, so control never waits on flash.
+        if (t.id == T_SEC) xSemaphoreTakeRecursive(g_lock, portMAX_DELAY);
+        for (int b2 = 0; b2 < m; b2++) {
+          int s0 = i_old + (j + b2) * k, s1 = s0 + k;
           if (s1 > i_new + 1) s1 = i_new + 1;
-          batch[q] = merge(t, s0, s1);
+          batch[b2] = merge(t, s0, s1);
         }
+        if (t.id == T_SEC) xSemaphoreGiveRecursive(g_lock);
       }
-      for (int q = 0; q < m; q++) {
-        if (j + q) o.str(",");
-        const U& u = batch[q];
+      for (int b2 = 0; b2 < m; b2++) {
+        if (j + b2) o.str(",");
+        const U& u = batch[b2];
         double v = f == F_CAB ? u.cab : f == F_CMIN ? u.cmin : f == F_CMAX ? u.cmax : f == F_EVAP ? u.evap
                  : f == F_EMAX ? u.emax : f == F_AMPS ? u.amps : f == F_DUTY ? u.duty : f == F_DOORS ? u.doors
                  : f == F_FLAGS ? u.flags : f == F_ST ? u.st : f == F_AC ? u.ac : u.ah;
@@ -369,9 +394,9 @@ void histQuery(double a, double b, int n, JsonOut& o) {
 // ------------------------------------------------------------------ storage
 
 // Hourly and before a restart: commit the minute tier. (The seconds ring isn't saved.)
-void histSave() {
+void histSave() {  // loop task
   if (simActive || !synced) return;
-  Lock l;
+  histPump();
   commitTier(0);
   savePhases();
 }
