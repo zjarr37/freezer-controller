@@ -15,7 +15,9 @@ struct PersistBlob {
 
 void storageBegin() {
   prefs.begin("fc", false);
-  fsOk = LittleFS.begin(true);  // formats on first use
+  // formats on first use; room for 16 open files (history keeps 4 open, plus
+  // reads/saves). The default of 10 was too few and opens failed silently.
+  fsOk = LittleFS.begin(true, "/littlefs", 16);
 }
 
 template <typename T>

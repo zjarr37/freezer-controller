@@ -329,6 +329,11 @@ static void handleState() {
   jnum(s, "speed", net.sim_speed, 0);
   jnum(s, "up", uptimeMs() / 1000.0, 0);
   jnum(s, "time", nowEpoch() * 1000.0, 0);
+  if (simActive && timeValid()) {  // history runs on sim time (sim speed x real): give the app a matching clock
+    static double base = 0;
+    if (!base) base = nowEpoch() - simMs / 1000.0;
+    jnum(s, "sim_time", (base + simMs / 1000.0) * 1000.0, 0);
+  }
   jstr(s, "st", fc::stateName(ctl.state()));
   jnum(s, "st_s", ctl.stateSeconds(), 0);
   static const char* SRC[] = {"cab", "backup", "baseline"};
@@ -523,7 +528,7 @@ static void handleCmd() {
     startsReset(); msg = "Compressor start health will relearn over the next ~30 starts";
   } else if (c == "ecal_start") {
     if (!timeValid() && !simActive) { ok = false; msg = "Needs the clock set (WiFi) first"; }
-    else { { Lock l; ctl.s.ecal_t0 = simActive ? simMs / 1000.0 + 1.0 : nowEpoch(); } saveSettings(); msg = "Started. Reset the Kill-A-Watt's kWh now, then come back in a day or two"; }
+    else { { Lock l; ctl.s.ecal_t0 = nowEpoch(); } saveSettings(); msg = "Started. Reset the Kill-A-Watt's kWh now, then come back in a day or two"; }
   } else if (c == "ecal_cancel") {
     { Lock l; ctl.s.ecal_t0 = 0; } saveSettings(); msg = "Calibration cancelled";
   } else if (c == "bb_clear") {

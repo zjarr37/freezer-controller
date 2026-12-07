@@ -1570,7 +1570,7 @@ function chart(el, d, o) {
   const narrow = W < 420, padL = 34, padR = 8, padT = 8, padB = 22, iw = W - padL - padR, ih = H - padT - padB;
   const n = d.st.length, win = o.win;
   // Time mode (history): x by "seconds ago" within the window, shifted for data age.
-  const shift = win && d._t && S && S.time ? Math.max(0, (S.time - d._t) / 1000) : 0;
+  const shift = win && d._t && S ? Math.max(0, (histNow() - d._t) / 1000) : 0;
   const agoOf = (i) => d.ago + shift - i * d.step;
   const xs = win ? (i) => padL + (win.a - agoOf(i)) / (win.a - win.b) * iw : (i) => padL + (n <= 1 ? 0 : i / (n - 1) * iw);
   const series = o.series.map((sr) => ({ ...sr, v: d[sr.k] || [] }));
@@ -1662,7 +1662,7 @@ const TICKS = [1, 5, 10, 30, 60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 
 function timeAxis(win, padL, iw, H, narrow) {
   const span = win.a - win.b, want = narrow ? 3.2 : 5;
   let step = TICKS.find((t) => span / t <= want) || TICKS[TICKS.length - 1];
-  const now = S && S.time ? S.time : Date.now();
+  const now = histNow();
   const tz = new Date(now).getTimezoneOffset() * 60;  // align ticks to local midnight etc.
   let g = '';
   const t0 = now / 1000 - win.a, t1 = now / 1000 - win.b;
@@ -1680,7 +1680,9 @@ function timeAxis(win, padL, iw, H, narrow) {
 }
 
 let sparkData = null, histData = null, ovData = null;
-const stamp = (d) => { if (d) d._t = S && S.time ? S.time : Date.now(); return d; };
+// History is recorded in the freezer's own time: in sim mode that runs fast, so the board sends sim_time.
+const histNow = () => (S && (S.sim_time || S.time)) || Date.now();
+const stamp = (d) => { if (d) d._t = histNow(); return d; };
 async function loadSpark() { try { sparkData = stamp(await API.history(6 * 3600, 0, 300)); drawSpark(); } catch (e) {} }
 function drawSpark() { if (!S || !sparkData) return; chart($('spark'), sparkData, { win: { a: 6 * 3600, b: 0 }, series: [{ k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], extra: [S.sp - S.diff / 2, S.sp + S.diff / 2] }); }
 
@@ -1720,7 +1722,7 @@ function stepTxt(s) { return s >= 86400 ? Math.round(s / 86400) + ' d' : s >= 36
 function winLabel() {
   const w = VIEW.a - VIEW.b;
   if (VIEW.b === 0) return 'Last ' + durTxt(w);
-  const now = S && S.time ? S.time : Date.now(), f = (ago) => dayClock(now - ago * 1000);
+  const now = histNow(), f = (ago) => dayClock(now - ago * 1000);
   return `${f(VIEW.a)} to ${f(VIEW.b)}`;
 }
 function drawOv() {
@@ -1746,7 +1748,7 @@ function drawHist() {
 
 // ---- energy (current x assumed line voltage; compressor x power factor)
 function energyOf(d, a, b) {
-  const shift = d._t && S && S.time ? Math.max(0, (S.time - d._t) / 1000) : 0;
+  const shift = d._t && S ? Math.max(0, (histNow() - d._t) / 1000) : 0;
   let cA = 0, hA = 0, cov = 0;
   for (let i = 0; i < d.n; i++) {
     const ago = d.ago + shift - i * d.step;

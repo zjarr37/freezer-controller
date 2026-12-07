@@ -85,8 +85,11 @@ bool histBegin() {
 static void openTier(int i, bool sim) {
   snprintf(nameOld[i], sizeof nameOld[i], "/%c%s_a.bin", sim ? 's' : 'h', T_TAG[i]);
   snprintf(nameCur[i], sizeof nameCur[i], "/%c%s_b.bin", sim ? 's' : 'h', T_TAG[i]);
-  fOld[i] = LittleFS.open(nameOld[i], "r");
-  nOld[i] = fOld[i] ? (int)(fOld[i].size() / sizeof(Pt)) : 0;
+  {  // "old" is only opened while a query reads it; just get its size here
+    File f = LittleFS.open(nameOld[i], "r");
+    nOld[i] = f ? (int)(f.size() / sizeof(Pt)) : 0;
+    if (f) f.close();
+  }
   if (nOld[i] > T_LEN[i]) nOld[i] = T_LEN[i];
   fCur[i] = LittleFS.open(nameCur[i], "a+");
   if (!fCur[i]) return;
@@ -112,6 +115,11 @@ static Pt readPt(int i, int k) {
   c.cab10 = c.cmin10 = c.cmax10 = c.evap10 = c.emax10 = NO_T; c.amps20 = c.ac50 = c.ah50 = 255; c.flags = 2;
   if (!t_ok[i]) return c;
   bool old = k < nOld[i];
+  if (old && !fOld[i]) {
+    fOld[i] = LittleFS.open(nameOld[i], "r");
+    static uint32_t lastErr = 0;
+    if (!fOld[i] && millis() - lastErr > 600000UL) { lastErr = millis(); addEvent(EV_INFO, "History file %s couldn't be opened", nameOld[i]); }
+  }
   File& f = old ? fOld[i] : fCur[i];
   int at = old ? k : k - nOld[i];
   int avail = (old ? nOld[i] : nCur[i]) - at;  // stay within one file
@@ -135,9 +143,8 @@ static void pushPt(int i, const Pt& c, bool commit) {
     fCur[i].close();
     if (fOld[i]) fOld[i].close();
     LittleFS.remove(nameOld[i]);
-    LittleFS.rename(nameCur[i], nameOld[i]);
-    fOld[i] = LittleFS.open(nameOld[i], "r");
-    nOld[i] = fOld[i] ? nCur[i] : 0;
+    bool renamed = LittleFS.rename(nameCur[i], nameOld[i]);
+    nOld[i] = renamed ? nCur[i] : 0;
     fCur[i] = LittleFS.open(nameCur[i], "a+");
     nCur[i] = 0;
     if (!fCur[i]) { t_ok[i] = false; return; }
@@ -410,6 +417,8 @@ void histQuery(double a, double b, int n, JsonOut& o) {
     o.str("]");
   }
   o.str("}");
+  for (int i = 0; i < NT; i++) if (fOld[i]) fOld[i].close();  // keep few files open
+  rcInvalidate();
 }
 
 // ------------------------------------------------------------------ storage
