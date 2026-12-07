@@ -657,7 +657,10 @@ static bool postNote(const Note& n) {
   if (n.tags[0]) http.addHeader("Tags", n.tags);
   int code = http.POST((uint8_t*)n.body, strlen(n.body));
   http.end();
-  return code >= 200 && code < 300;
+  bool ok = code >= 200 && code < 300;
+  static uint32_t lastErr = 0;
+  if (!ok && millis() - lastErr > 300000UL) { lastErr = millis(); addEvent(EV_INFO, "ntfy send failed (HTTP %d)", code); }
+  return ok;
 }
 
 static String statusText() {
@@ -683,6 +686,7 @@ static String statusText() {
 static void handlePhoneCommand(String msg) {
   msg.trim();
   msg.toLowerCase();
+  addEvent(EV_INFO, "Phone command: %s", msg.c_str());
   String r;
   if (msg == "status" || msg == "?") r = statusText();
   else if (msg == "defrost") { Lock l; r = ctl.cmdDefrost() ? "Defrost starting." : String("Can't: ") + ctl.lastRefusal(); }
@@ -715,6 +719,10 @@ static void pollCommands() {
   String url = String(net.ntfy_server) + "/" + net.ntfy_topic + "/json?poll=1&since=" + since;
   if (!netBegin(http, pl, cl, url)) return;
   int code = http.GET();
+  static bool everOk = false;
+  static uint32_t lastErr = 0;
+  if (code != 200 && millis() - lastErr > 300000UL) { lastErr = millis(); addEvent(EV_INFO, "ntfy command check failed (HTTP %d)", code); }
+  if (code == 200 && !everOk) { everOk = true; addEvent(EV_INFO, "Listening for phone commands"); }
   if (code == 200) {
     String body = http.getString();
     int p = 0;
