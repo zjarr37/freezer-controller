@@ -65,8 +65,13 @@
     query(a, b = 0, n = 600) {
       n = Math.max(10, Math.min(2000, n)); b = Math.max(0, b); a = Math.max(a, b + 1);
       const tiers = [{ name: 'sec', period: 1, phase: 0, pts: this.sec, isSec: true }].concat(this.tiers.map((T) => ({ name: T.name, period: T.period, phase: T.t, pts: T.pts, minmax: T.minmax })));
-      let T = tiers[tiers.length - 1];
-      for (const t of tiers) if (t.pts.length && t.phase + t.pts.length * t.period >= a) { T = t; break; }
+      let T = null, best = tiers[0], bestSpan = -1;
+      for (const t of tiers) {
+        const span = t.pts.length ? t.phase + t.pts.length * t.period : 0;
+        if (t.pts.length && span >= a) { T = t; break; }
+        if (span > bestSpan) { bestSpan = span; best = t; }
+      }
+      T = T || best;
       const cnt0 = T.pts.length, P = T.period;
       let iOld = 0, iNew = -1;
       if (cnt0) {

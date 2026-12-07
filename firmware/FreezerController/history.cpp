@@ -329,12 +329,17 @@ void histQuery(double a, double b, int n, JsonOut& o) {
   TierSnap t;
   {
     Lock l;
-    int id = T_DAY;
+    // Finest tier that reaches back to a; if none does yet (fresh start),
+    // the one that reaches back furthest, so there's always something to show.
+    int id = -1, best = T_SEC;
+    double bestSpan = -1;
     for (int k = T_SEC; k <= T_DAY; k++) {
       TierSnap s = snap(k);
-      if (s.count && s.phase + (double)s.count * s.period >= a) { id = k; break; }
+      double span = s.count ? s.phase + (double)s.count * s.period : 0;
+      if (s.count && span >= a) { id = k; break; }
+      if (span > bestSpan) { bestSpan = span; best = k; }
     }
-    t = snap(id);
+    t = snap(id >= 0 ? id : best);
   }
   // index range covering [a, b]; point i's centre is phase + (count-1-i+0.5)*period seconds ago
   int i_old = 0, i_new = -1;
