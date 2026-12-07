@@ -258,6 +258,25 @@ void setup() {
 
 void loop() {
   bbBeat(TK_LOOP);
+  // Memory safety net: if free RAM stays dangerously low for 30 s, save and do a
+  // clean restart (never mid-defrost) rather than risk a crash.
+  {
+    static uint32_t lowSince = 0, lastChk = 0;
+    if (millis() - lastChk >= 1000) {
+      lastChk = millis();
+      bool low = heap_caps_get_free_size(MALLOC_CAP_8BIT) < 12 * 1024 || heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 6 * 1024;
+      if (!low) lowSince = 0;
+      else if (!lowSince) lowSince = millis();
+      else if (millis() - lowSince > 30000 && !restartReq) {
+        fc::State st;
+        { Lock l; st = ctl.state(); }
+        if (st != fc::ST_DEFROST && st != fc::ST_DRIP) {
+          addEvent(EV_ALERT, "Memory ran low; restarting cleanly to recover");
+          restartReq = true;
+        }
+      }
+    }
+  }
   static uint32_t lastMem = 0;
   if (millis() < 600000UL && millis() - lastMem > 60000UL) { lastMem = millis(); memReport("running"); }
   if (!safeMode) netLoop();

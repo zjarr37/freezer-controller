@@ -82,6 +82,8 @@ You'll get alerts when problems start and when they clear. Critical ones (too wa
 
 The firmware's limits can't be overridden from the phone or the web app: minimum compressor rest, heater time limit, setting ranges.
 
+Alerts and the heartbeat use plain HTTP by default. Each HTTPS connection needs about 45 KB of RAM, and with a check for phone commands every 20 seconds that fragmented memory until it nearly ran out. *Settings → Phone alerts → Use HTTPS* turns encryption back on if you want it. The board also skips a send (and retries) if memory is short, and restarts cleanly (never mid-defrost) if free RAM stays dangerously low for 30 seconds.
+
 ## Heartbeat (power-loss alerts)
 
 1. Make a free account at **healthchecks.io**, add a check with period **5 minutes** and grace **10 minutes**.

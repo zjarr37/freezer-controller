@@ -11,6 +11,7 @@
 #include <Preferences.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <esp_heap_caps.h>
 #include <time.h>
 
 extern uint32_t bootLastSeen;
@@ -156,6 +157,7 @@ static Field FIELDS[] = {
   {"sim_mode", 'b', &net.sim_mode, 0, 1, 0},
   {"sim_speed", 'u', &net.sim_speed, 1, 3600, 0},
   {"backup_ntfy", 'b', &net.backup_ntfy, 0, 1, 0},
+  {"use_https", 'b', &net.use_https, 0, 1, 0},
   {"ota_pw", 's', net.ota_pw, 0, 0, sizeof(net.ota_pw)},  // secret: never sent to the app
 };
 static bool isSecret(const char* k) { return !strcmp(k, "ota_pw"); }
@@ -624,14 +626,32 @@ static uint32_t lastPoll = 0, lastBeat = 0;
 static String lastId;
 static bool bootNoticeSent = false;
 
+// Opens an HTTP(S) request. Plain HTTP by default: each HTTPS connection needs
+// ~45 KB of RAM for encryption, which this board can't spare every 20 seconds
+// (memory got chopped up until it nearly ran out). The ntfy topic is the only
+// secret, and it's low-stakes. 'Use HTTPS' in settings turns encryption back on.
+// Also refuses to start if memory is short, rather than risk a crash.
+static bool netBegin(HTTPClient& http, WiFiClient& pl, WiFiClientSecure& cl, String url) {
+  bool tls = url.startsWith("https://");
+  if (tls && !net.use_https) { url = "http://" + url.substring(8); tls = false; }
+  size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  if (big < (tls ? 40000u : 10000u)) {
+    static uint32_t lastWarn = 0;
+    if (millis() - lastWarn > 600000UL) { lastWarn = millis(); addEvent(EV_INFO, "Network send postponed: low memory (%u KB)", (unsigned)(big / 1024)); }
+    return false;
+  }
+  if (tls) { cl.setInsecure(); return http.begin(cl, url); }
+  return http.begin(pl, url);
+}
+
 static bool postNote(const Note& n) {
   bbNet(NA_NTFY_SEND);
+  WiFiClient pl;
   WiFiClientSecure cl;
-  cl.setInsecure();  // ntfy content is low-stakes; skips certificate bundles
   HTTPClient http;
   http.setTimeout(6000);
   String url = String(net.ntfy_server) + "/" + net.ntfy_topic;
-  if (!http.begin(cl, url)) return false;
+  if (!netBegin(http, pl, cl, url)) return false;
   http.addHeader("Title", n.title);
   http.addHeader("Priority", String(n.prio));
   if (n.tags[0]) http.addHeader("Tags", n.tags);
@@ -681,8 +701,8 @@ static void handlePhoneCommand(String msg) {
 
 static void pollCommands() {
   bbNet(NA_NTFY_POLL);
+  WiFiClient pl;
   WiFiClientSecure cl;
-  cl.setInsecure();
   HTTPClient http;
   http.setTimeout(6000);
   // Ask for everything since the last message we saw, or (before any has
@@ -693,7 +713,7 @@ static void pollCommands() {
   if (!sinceT) sinceT = now ? now - 5 : 0;
   String since = lastId.length() ? lastId : sinceT ? String(sinceT) : String("1m");
   String url = String(net.ntfy_server) + "/" + net.ntfy_topic + "/json?poll=1&since=" + since;
-  if (!http.begin(cl, url)) return;
+  if (!netBegin(http, pl, cl, url)) return;
   int code = http.GET();
   if (code == 200) {
     String body = http.getString();
@@ -722,12 +742,12 @@ static void pollCommands() {
 static bool postBackup() {
   StringOut o;
   backupJson(o);
+  WiFiClient pl;
   WiFiClientSecure cl;
-  cl.setInsecure();
   HTTPClient http;
   http.setTimeout(10000);
   String url = String(net.ntfy_server) + "/" + net.ntfy_topic;
-  if (!http.begin(cl, url)) return false;
+  if (!netBegin(http, pl, cl, url)) return false;
   char fn[48];
   time_t t = time(nullptr);
   struct tm tmv;
@@ -761,11 +781,11 @@ static void maybeBackup() {
 
 static void heartbeat() {
   bbNet(NA_HEARTBEAT);
+  WiFiClient pl;
   WiFiClientSecure cl;
-  cl.setInsecure();
   HTTPClient http;
   http.setTimeout(6000);
-  if (!http.begin(cl, net.hc_url)) return;
+  if (!netBegin(http, pl, cl, net.hc_url)) return;
   http.GET();
   http.end();
 }

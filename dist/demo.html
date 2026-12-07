@@ -1237,7 +1237,7 @@ nav.tabs button[hidden]{display:none}
     };
   }
 
-  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000, sim_mode: true, sim_speed: 60, backup_ntfy: true, ota_pw: '' };
+  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000, sim_mode: true, sim_speed: 60, backup_ntfy: true, ota_pw: '', use_https: false };
   Object.assign(sim.settings, NET_DEFAULTS);
 
   function settings() { const o = Object.assign({}, sim.settings); o.ota_pw_set = !!o.ota_pw; delete o.ota_pw; return o; }
@@ -1872,6 +1872,7 @@ const SCHEMA = [
   { g: 'Phone alerts (ntfy)', note: 'Install the ntfy app, subscribe to the same topic, and you\'ll get alerts and can send commands (status, defrost). Treat the topic like a password.', items: [
     ['ntfy_topic', 'Topic', 'topic'], ['ntfy_server', 'Server', 'text'],
     ['hc_url', 'Heartbeat URL', 'text', null, null, 'From healthchecks.io. You get alerted if the freezer stops checking in (power loss, crash, WiFi down).'],
+    ['use_https', 'Use HTTPS (encrypted)', 'bool', null, null, 'Off by default: each encrypted connection needs about 45 KB of the board\'s memory, which it can\'t spare every 20 seconds. Off, the topic name travels unencrypted.'],
   ], buttons: [['ntfy_test', 'Send test alert']] },
   { g: 'Display', items: [['bright', 'Brightness', 'range', '%'], ['night_dim', 'Dim at night (11pm to 6am)', 'bool']] },
   { g: 'Sensors installed', note: 'Uncheck anything not fitted. It stops fault alerts for that sensor and the logic adapts (no evap sensor = defrost by time).', items: [

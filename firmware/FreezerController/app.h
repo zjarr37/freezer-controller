@@ -18,6 +18,7 @@ struct NetSettings {
   uint32_t sim_speed = 60;
   char ota_pw[33] = "";        // firmware update password (blank = updates off)
   bool backup_ntfy = true;     // weekly settings backup to the ntfy topic
+  bool use_https = false;      // encrypt ntfy/heartbeat (needs ~45 KB RAM per connection)
 };
 
 struct CalData {

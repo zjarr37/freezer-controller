@@ -328,7 +328,7 @@
     };
   }
 
-  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000, sim_mode: true, sim_speed: 60, backup_ntfy: true, ota_pw: '' };
+  const NET_DEFAULTS = { ntfy_topic: '', ntfy_server: 'https://ntfy.sh', hc_url: '', bright: 70, night_dim: true, div_r: 22000, sim_mode: true, sim_speed: 60, backup_ntfy: true, ota_pw: '', use_https: false };
   Object.assign(sim.settings, NET_DEFAULTS);
 
   function settings() { const o = Object.assign({}, sim.settings); o.ota_pw_set = !!o.ota_pw; delete o.ota_pw; return o; }
