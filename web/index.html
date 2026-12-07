@@ -363,6 +363,7 @@ function renderLive() {
     ['WiFi', DEMO ? 'demo' : (n.rssi ? n.rssi + ' dBm' : 'off') + (n.ip ? ' · ' + n.ip : '')],
     ['Phone alerts', n.ntfy ? 'on' : 'not set up'], ['Heartbeat', n.hb ? 'on' : 'not set up'],
     ['Firmware', s.fw + (s.stage ? ' · stage ' + s.stage : '')],
+    ...(s.slot_kb ? [['Firmware space', `${(s.fw_kb / 1024).toFixed(2)} of ${(s.slot_kb / 1024).toFixed(2)} MB (${Math.round(100 * s.fw_kb / s.slot_kb)}%)`]] : []),
   ];
   $('health').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
 }

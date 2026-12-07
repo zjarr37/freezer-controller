@@ -10,6 +10,7 @@
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
 #include <Update.h>
+#include <esp_ota_ops.h>
 #include <time.h>
 
 extern uint32_t bootLastSeen;
@@ -312,6 +313,15 @@ static void handleState() {
   s = "{";
   Lock l;
   jstr(s, "fw", FW_VERSION);
+  {
+    static uint32_t fwKb = 0, slotKb = 0;  // firmware size vs its slot (room left for WiFi updates)
+    if (!slotKb) {
+      fwKb = ESP.getSketchSize() / 1024;
+      const esp_partition_t* p = esp_ota_get_running_partition();
+      slotKb = p ? p->size / 1024 : 0;
+    }
+    jnum(s, "fw_kb", fwKb, 0); jnum(s, "slot_kb", slotKb, 0);
+  }
   s += "\"sim\":"; s += simActive ? "true," : "false,";
   s += "\"demo\":false,\"outage\":false,";
   jnum(s, "speed", net.sim_speed, 0);

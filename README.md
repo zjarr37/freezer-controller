@@ -36,7 +36,7 @@ ESP32 replacement controller for a Whirlpool WZF34X16DW upright freezer, whose s
 
 1. Install the **Arduino IDE** and the **esp32 by Espressif** boards package (version 3.x).
 2. Library Manager: install **Adafruit ST7735 and ST7789 Library** (pulls in Adafruit GFX), **OneWire**, and **DallasTemperature**. Skip the last two if you set `USE_DS18B20 0` in `config.h`.
-3. Board: **ESP32 Dev Module**. Partition scheme: **Default 4MB with spiffs** (two app slots for WiFi updates, plus room for history). If the build says the sketch is too big, tell me rather than switching schemes: the bigger-app schemes leave too little room for the history files.
+3. Board: **ESP32 Dev Module**. Leave the partition scheme on the default. The sketch folder has its own `partitions.csv` that Arduino uses automatically: two 1.56 MB firmware slots (current + WiFi update) and 768 KB for history and settings. Arduino's "Sketch uses N%" line may still be measured against the default 1.25 MB slot; the real figure is in the app's Health card under *Firmware space*. Changing the layout later means a USB flash and wipes saved history and settings, so it's set up before install.
 4. Open `firmware/FreezerController/FreezerController.ino`, check `config.h`, upload.
 
 The firmware has been type-checked but never compiled against the real ESP32 core, so expect a fix or two on the first build. Paste me the error text. The continuous-ADC sampler (`USE_ADC_DMA` in `config.h`) is the newest and least proven part: if current readings look wrong, set it to 0 to fall back to the older method (start monitoring then runs at 0.1 s resolution).
