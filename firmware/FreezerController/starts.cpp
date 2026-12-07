@@ -5,7 +5,7 @@
 #include <LittleFS.h>
 
 static const uint32_t S_MAGIC = 0x46525331;  // "FRS1"
-static const int REC_LEN = 600;   // individual starts (~3 weeks)
+static const int REC_LEN = 150;   // individual starts (~a week; daily summaries keep the long view)
 static const int DAY_LEN = 365;   // daily summaries (a year)
 
 struct DaySum { uint32_t day; uint16_t n, fails, ms_avg, ms_max, peak_ca, run_ca; };

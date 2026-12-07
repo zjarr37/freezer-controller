@@ -1,9 +1,11 @@
-// Tiered history: every second for an hour (RAM only), minutes for a day (RAM,
-// saved hourly), then 10-minute, hourly and daily buckets going back two years.
-// The 10-minute/hourly/daily tiers live in flash files, not RAM: each new
-// bucket is written straight to its slot (a few per hour), which keeps ~65 KB
-// of RAM free for WiFi and HTTPS. Coarse buckets keep min, max
-// and average so short excursions don't vanish, plus compressor duty and the
+// Tiered history: every second for 15 minutes (RAM only), then minute,
+// 10-minute, hourly and daily buckets going back two years.
+//
+// RAM is the tight resource (WiFi + HTTPS need ~100 KB of the ~205 KB free),
+// so only the seconds ring lives in RAM. The four bucket tiers are flash files,
+// written one bucket at a time: minute points are committed every 10 minutes,
+// the coarser tiers as each bucket finishes. Coarse buckets keep min, max and
+// average so short excursions don't vanish, plus compressor duty and the
 // average current drawn by the compressor and the heater (for energy).
 //
 // Queries ask for a time window in "seconds ago" (a = older edge, b = newer
@@ -13,12 +15,11 @@
 #include <LittleFS.h>
 
 static const int16_t NO_T = INT16_MIN;
-static const uint32_t H_MAGIC = 0x46524835;  // "FRH5"
-static const uint32_t C_MAGIC = 0x46524331;  // "FRC1" coarse tier files
+static const uint32_t H_MAGIC = 0x46524836;  // "FRH6" phases file
+static const uint32_t C_MAGIC = 0x46524331;  // "FRC1" tier files
 
 struct SecPt { int16_t cab10, evap10; uint8_t amps20; uint8_t bits; };  // bits: comp,heat,test,door-open, st<<4
-struct MinPt { int16_t cab10, evap10; uint8_t amps20, duty, doors, stflags, ac50, ah50; };  // st low nibble, flags high
-struct CoarsePt { int16_t cab10, cmin10, cmax10, evap10, emax10; uint8_t amps20, duty, doors, flags, ac50, ah50; };
+struct Pt { int16_t cab10, cmin10, cmax10, evap10, emax10; uint8_t amps20, duty, doors, flags, ac50, ah50; };
 // flags: 1 defrost, 2 power out / no data, 4 baseline test, 8 door open
 // ac50 / ah50: average current while the compressor / heater relay was on, in 0.02 A
 
@@ -28,32 +29,34 @@ struct Acc {
   uint32_t cabn = 0, evapn = 0, an = 0;
   double cmin = 1e9, cmax = -1e9, emax = -1e9, amps = -1, ac = 0, ah = 0;
   uint32_t comp = 0, doors = 0;
-  uint8_t flags = 0, st = 0;
+  uint8_t flags = 0;
 };
 
-static const int SEC_LEN = 3600;
-static const int MIN_LEN = 24 * 60;           // a day of minutes
-static const int C_LENS[3] = {8 * 24 * 6, 92 * 24, 730};  // 8 days of 10-min, 92 days of hours, 2 years of days
-static const uint32_t C_PERIOD[3] = {600, 3600, 86400};
+static const int SEC_LEN = 15 * 60;  // 15 minutes of seconds
+// File tiers: minute (1 day), 10-minute (8 days), hourly (92 days), daily (2 years)
+static const int NT = 4;
+static const int T_LEN[NT] = {24 * 60, 8 * 24 * 6, 92 * 24, 730};
+static const uint32_t T_PERIOD[NT] = {60, 600, 3600, 86400};
+static const char* T_FILE[NT] = {"/hmin.bin", "/h10m.bin", "/hhour.bin", "/hday.bin"};
+static const char* T_FILE_SIM[NT] = {"/smin.bin", "/s10m.bin", "/shour.bin", "/sday.bin"};  // sim mode keeps its own
 
 static SecPt* sec = nullptr;
 static int sec_head = 0, sec_count = 0;
-static MinPt* mins = nullptr;
-static int min_head = 0, min_count = 0;
-static Acc min_acc;
-static uint32_t min_t = 0;
-static File cfile[3];                 // coarse tiers: [magic, head, count] + C_LENS[i] points
-static bool c_ok[3] = {false, false, false};
-static int c_head[3] = {0, 0, 0}, c_count[3] = {0, 0, 0};
-static const char* C_FILE[3] = {"/h10m.bin", "/hhour.bin", "/hday.bin"};
-static const char* C_FILE_SIM[3] = {"/s10m.bin", "/shour.bin", "/sday.bin"};  // sim mode keeps its own
-static Acc c_acc[3];
-static uint32_t c_t[3] = {0, 0, 0};
+static File tf[NT];
+static bool t_ok[NT] = {false, false, false, false};
+static int t_head[NT] = {0}, t_count[NT] = {0};
+static Acc t_acc[NT];
+static uint32_t t_t[NT] = {0};  // seconds into the current bucket
+
+// Door opens over the last 24 h (hourly counts, RAM only)
+static uint16_t doorHr[24] = {0};
+static int doorHrIdx = 0;
+static uint32_t doorHrT = 0;
 
 // Until the clock is known after a boot, only the seconds ring records, so the
 // gap while the board was off can be filled in first (keeps the time axis true).
 static bool synced = false;
-static uint32_t saved_epoch = 0, saved_min_t = 0, saved_c_t[3] = {0, 0, 0};
+static uint32_t saved_epoch = 0, saved_t[NT] = {0};
 
 static int16_t t10(double v) { return isnan(v) ? NO_T : (int16_t)lround(v * 10); }
 static uint8_t a20(double v) { if (v < 0 || isnan(v)) return 255; long x = lround(v * 20); return (uint8_t)(x > 254 ? 254 : x); }
@@ -61,18 +64,26 @@ static uint8_t a50(double v) { if (v < 0 || isnan(v)) return 255; long x = lroun
 
 bool histBegin() {
   sec = (SecPt*)calloc(SEC_LEN, sizeof(SecPt));
-  mins = (MinPt*)calloc(MIN_LEN, sizeof(MinPt));
-  return sec && mins;
+  return sec != nullptr;
 }
 
-// Opens (or creates) a coarse tier file. Called from histLoad, once sim mode is known.
-static void openCoarse(int i, bool sim) {
-  const char* name = sim ? C_FILE_SIM[i] : C_FILE[i];
-  const size_t want = 12 + sizeof(CoarsePt) * C_LENS[i];
+// ------------------------------------------------------------------ tier files
+
+static void writeHdr(int i) {
+  int32_t hdr[3] = {(int32_t)C_MAGIC, t_head[i], t_count[i]};
+  tf[i].seek(0);
+  tf[i].write((const uint8_t*)hdr, sizeof hdr);
+  tf[i].flush();
+}
+
+// Opens (or creates) a tier file. Called from histLoad, once sim mode is known.
+static void openTier(int i, bool sim) {
+  const char* name = sim ? T_FILE_SIM[i] : T_FILE[i];
+  const size_t want = 12 + sizeof(Pt) * T_LEN[i];
   File f = LittleFS.open(name, "r+");
   int32_t hdr[3] = {0, 0, 0};
   bool good = f && f.size() == want && f.read((uint8_t*)hdr, sizeof hdr) == sizeof hdr && hdr[0] == (int32_t)C_MAGIC &&
-              hdr[1] >= 0 && hdr[1] < C_LENS[i] && hdr[2] >= 0 && hdr[2] <= C_LENS[i];
+              hdr[1] >= 0 && hdr[1] < T_LEN[i] && hdr[2] >= 0 && hdr[2] <= T_LEN[i];
   if (!good) {  // create it full size, empty
     if (f) f.close();
     f = LittleFS.open(name, "w+");
@@ -83,21 +94,46 @@ static void openCoarse(int i, bool sim) {
     for (size_t left = want - 12; left;) { size_t k = left < sizeof zero ? left : sizeof zero; f.write(zero, k); left -= k; }
     f.flush();
   }
-  cfile[i] = f;
-  c_head[i] = hdr[1];
-  c_count[i] = hdr[2];
-  c_ok[i] = true;
+  tf[i] = f;
+  t_head[i] = hdr[1];
+  t_count[i] = hdr[2];
+  t_ok[i] = true;
 }
 
-static CoarsePt readCoarse(int i, int slot) {
-  CoarsePt c;
+static Pt readPt(int i, int slot) {
+  Pt c;
   memset(&c, 0, sizeof c);
   c.cab10 = c.cmin10 = c.cmax10 = c.evap10 = c.emax10 = NO_T; c.amps20 = c.ac50 = c.ah50 = 255; c.flags = 2;
-  if (!c_ok[i]) return c;
-  cfile[i].seek(12 + slot * sizeof(CoarsePt));
-  cfile[i].read((uint8_t*)&c, sizeof c);
+  if (!t_ok[i]) return c;
+  tf[i].seek(12 + slot * sizeof(Pt));
+  tf[i].read((uint8_t*)&c, sizeof c);
   return c;
 }
+
+// commit: write the header and flush now. Minute points commit every 10th one
+// (fewer flash writes; a power cut loses at most 10 minutes of minute detail).
+static void pushPt(int i, const Pt& c, bool commit) {
+  if (!t_ok[i]) return;
+  tf[i].seek(12 + t_head[i] * sizeof(Pt));
+  tf[i].write((const uint8_t*)&c, sizeof c);
+  t_head[i] = (t_head[i] + 1) % T_LEN[i];
+  if (t_count[i] < T_LEN[i]) t_count[i]++;
+  if (commit) writeHdr(i);
+}
+
+// Remembers when the tiers were last committed and where each bucket was, so
+// the time the board is off can be filled in after a reboot. Written with each
+// minute-tier commit (every 10 min, 24 bytes).
+static void savePhases() {
+  if (simActive || !synced) return;
+  File f = LittleFS.open("/hist6.bin", "w");
+  if (!f) return;
+  int32_t hdr[6] = {(int32_t)H_MAGIC, (int32_t)nowEpoch(), (int32_t)t_t[0], (int32_t)t_t[1], (int32_t)t_t[2], (int32_t)t_t[3]};
+  f.write((const uint8_t*)hdr, sizeof hdr);
+  f.close();
+}
+
+// ------------------------------------------------------------------ recording
 
 static void accAdd(Acc& a, const Sample& s) {
   a.n++;
@@ -112,23 +148,10 @@ static void accAdd(Acc& a, const Sample& s) {
   if (s.comp) a.comp++;
   a.doors += s.door_edges;
   a.flags |= (s.st == fc::ST_DEFROST ? 1 : 0) | (s.outage ? 2 : 0) | (s.test ? 4 : 0) | (s.door == 1 ? 8 : 0);
-  a.st = s.outage ? 9 : s.st;
 }
 
-static MinPt minFrom(const Acc& a) {
-  MinPt m;
-  m.cab10 = a.cabn ? t10(a.cab / a.cabn) : NO_T;
-  m.evap10 = a.evapn ? t10(a.evap / a.evapn) : NO_T;
-  m.amps20 = a20(a.amps);
-  m.duty = a.n ? (uint8_t)(100 * a.comp / a.n) : 0;
-  m.doors = (uint8_t)(a.doors > 255 ? 255 : a.doors);
-  m.stflags = (a.st & 0x0F) | (a.flags << 4);
-  m.ac50 = a.an ? a50(a.ac / a.an) : 255;
-  m.ah50 = a.an ? a50(a.ah / a.an) : 255;
-  return m;
-}
-static CoarsePt coarseFrom(const Acc& a) {
-  CoarsePt c;
+static Pt ptFrom(const Acc& a) {
+  Pt c;
   c.cab10 = a.cabn ? t10(a.cab / a.cabn) : NO_T;
   c.cmin10 = a.cabn ? t10(a.cmin) : NO_T;
   c.cmax10 = a.cabn ? t10(a.cmax) : NO_T;
@@ -142,31 +165,6 @@ static CoarsePt coarseFrom(const Acc& a) {
   c.ah50 = a.an ? a50(a.ah / a.an) : 255;
   return c;
 }
-static void pushMin(const MinPt& m) {
-  mins[min_head] = m;
-  min_head = (min_head + 1) % MIN_LEN;
-  if (min_count < MIN_LEN) min_count++;
-}
-static void pushCoarse(int i, const CoarsePt& c, bool flush = true) {
-  if (!c_ok[i]) return;
-  cfile[i].seek(12 + c_head[i] * sizeof(CoarsePt));
-  cfile[i].write((const uint8_t*)&c, sizeof c);
-  c_head[i] = (c_head[i] + 1) % C_LENS[i];
-  if (c_count[i] < C_LENS[i]) c_count[i]++;
-  if (flush) {
-    int32_t hdr[3] = {(int32_t)C_MAGIC, c_head[i], c_count[i]};
-    cfile[i].seek(0);
-    cfile[i].write((const uint8_t*)hdr, sizeof hdr);
-    cfile[i].flush();
-  }
-}
-static void flushCoarse(int i) {
-  if (!c_ok[i]) return;
-  int32_t hdr[3] = {(int32_t)C_MAGIC, c_head[i], c_count[i]};
-  cfile[i].seek(0);
-  cfile[i].write((const uint8_t*)hdr, sizeof hdr);
-  cfile[i].flush();
-}
 
 void histAdd(const Sample& s) {
   if (!sec) return;
@@ -176,21 +174,19 @@ void histAdd(const Sample& s) {
   sec[sec_head] = p;
   sec_head = (sec_head + 1) % SEC_LEN;
   if (sec_count < SEC_LEN) sec_count++;
-  if (!synced) return;
 
-  accAdd(min_acc, s);
-  if (++min_t >= 60) {
-    min_t = 0;
-    pushMin(minFrom(min_acc));
-    min_acc = Acc();
-    historyDirty = true;
-  }
-  for (int i = 0; i < 3; i++) {
-    accAdd(c_acc[i], s);
-    if (++c_t[i] >= C_PERIOD[i]) {
-      c_t[i] = 0;
-      pushCoarse(i, coarseFrom(c_acc[i]));
-      c_acc[i] = Acc();
+  doorHr[doorHrIdx] += s.door_edges;
+  if (++doorHrT >= 3600) { doorHrT = 0; doorHrIdx = (doorHrIdx + 1) % 24; doorHr[doorHrIdx] = 0; }
+
+  if (!synced) return;
+  for (int i = 0; i < NT; i++) {
+    accAdd(t_acc[i], s);
+    if (++t_t[i] >= T_PERIOD[i]) {
+      t_t[i] = 0;
+      bool commit = i > 0 || t_head[i] % 10 == 9;
+      pushPt(i, ptFrom(t_acc[i]), commit);
+      t_acc[i] = Acc();
+      if (i == 0 && commit) savePhases();
     }
   }
 }
@@ -199,33 +195,28 @@ void histAdd(const Sample& s) {
 // Fills the time the board was off (since the last save) with "no data".
 void histTimeSync(uint32_t now) {
   Lock l;
-  if (synced || !mins) return;
+  if (synced) return;
   synced = true;
   if (!now || !saved_epoch || now <= saved_epoch) return;
   uint32_t up = (uint32_t)(uptimeMs() / 1000);
   if (now - saved_epoch <= up) return;
-  uint32_t gap = now - saved_epoch - up;  // off time (plus up to an hour that wasn't saved yet)
+  uint32_t gap = now - saved_epoch - up;  // off time (plus up to 10 min that wasn't committed yet)
   if (gap > 3u * 365 * 86400) return;     // clock nonsense
-  Acc out; out.flags = 2; out.st = 9;
-  MinPt m = minFrom(out); m.ac50 = m.ah50 = 255;
-  uint32_t nmin = (saved_min_t + gap) / 60;
-  for (uint32_t k = 0; k < nmin && k < (uint32_t)MIN_LEN; k++) pushMin(m);
-  min_t = (saved_min_t + gap) % 60;
-  for (int i = 0; i < 3; i++) {
-    CoarsePt c = coarseFrom(out); c.ac50 = c.ah50 = 255;
-    uint32_t n = (saved_c_t[i] + gap) / C_PERIOD[i];
-    for (uint32_t k = 0; k < n && k < (uint32_t)C_LENS[i]; k++) pushCoarse(i, c, false);
-    flushCoarse(i);
-    c_t[i] = (saved_c_t[i] + gap) % C_PERIOD[i];
+  Acc out; out.flags = 2;
+  Pt c = ptFrom(out);
+  c.ac50 = c.ah50 = 255;
+  for (int i = 0; i < NT; i++) {
+    uint32_t n = (saved_t[i] + gap) / T_PERIOD[i];
+    for (uint32_t k = 0; k < n && k < (uint32_t)T_LEN[i]; k++) pushPt(i, c, false);
+    if (t_ok[i]) writeHdr(i);
+    t_t[i] = (saved_t[i] + gap) % T_PERIOD[i];
   }
-  historyDirty = true;
 }
 bool histSynced() { return synced; }
 
 int histDoors24h() {
-  if (!mins) return 0;
-  int n = min_count < 1440 ? min_count : 1440, sum = min_acc.doors;
-  for (int k = 0; k < n; k++) sum += mins[(min_head - 1 - k + MIN_LEN) % MIN_LEN].doors;
+  int sum = 0;
+  for (int i = 0; i < 24; i++) sum += doorHr[i];
   return sum;
 }
 
@@ -250,8 +241,7 @@ static TierSnap snap(int id) {
   TierSnap t;
   t.id = id;
   if (id == T_SEC) { t.len = SEC_LEN; t.head = sec_head; t.count = sec_count; t.period = 1; t.phase = 0; }
-  else if (id == T_MIN) { t.len = MIN_LEN; t.head = min_head; t.count = min_count; t.period = 60; t.phase = min_t; }
-  else { int c = id - T_10M; t.len = C_LENS[c]; t.head = c_head[c]; t.count = c_count[c]; t.period = C_PERIOD[c]; t.phase = c_t[c]; }
+  else { int c = id - T_MIN; t.len = T_LEN[c]; t.head = t_head[c]; t.count = t_count[c]; t.period = T_PERIOD[c]; t.phase = t_t[c]; }
   return t;
 }
 
@@ -272,14 +262,8 @@ static U getPoint(const TierSnap& t, int i) {
     u.doors = ((p.bits & 8) && !prevDoor && i > 0) ? 1 : 0;
     u.flags = ((p.bits & 4) ? 4 : 0) | ((p.bits & 8) ? 8 : 0) | (st == 9 ? 2 : 0) | (st == fc::ST_DEFROST ? 1 : 0);
     u.st = st;
-  } else if (t.id == T_MIN) {
-    const MinPt& p = mins[slot];
-    u.cab = u.cmin = u.cmax = fromT(p.cab10);
-    u.evap = u.emax = fromT(p.evap10);
-    u.amps = fromA(p.amps20); u.duty = p.duty; u.ac = fromA50(p.ac50); u.ah = fromA50(p.ah50);
-    u.doors = p.doors; u.flags = p.stflags >> 4; u.st = p.stflags & 0x0F;
   } else {
-    const CoarsePt p = readCoarse(t.id - T_10M, slot);
+    const Pt p = readPt(t.id - T_MIN, slot);
     u.cab = fromT(p.cab10); u.cmin = fromT(p.cmin10); u.cmax = fromT(p.cmax10);
     u.evap = fromT(p.evap10); u.emax = fromT(p.emax10);
     u.amps = fromA(p.amps20); u.duty = p.duty; u.ac = fromA50(p.ac50); u.ah = fromA50(p.ah50);
@@ -380,36 +364,27 @@ void histQuery(double a, double b, int n, JsonOut& o) {
 
 // ------------------------------------------------------------------ storage
 
-// Minute tier + phases go to flash hourly (coarse tiers are already in their
-// files; the seconds ring isn't saved, to spare flash wear).
+// Hourly and before a restart: commit the minute tier. (The seconds ring isn't saved.)
 void histSave() {
-  if (simActive || !mins || !synced) return;
-  File f = LittleFS.open("/hist5.bin", "w");
-  if (!f) return;
+  if (simActive || !synced) return;
   Lock l;
-  int32_t hdr[8] = {(int32_t)H_MAGIC, min_head, min_count, (int32_t)nowEpoch(), (int32_t)min_t,
-                    (int32_t)c_t[0], (int32_t)c_t[1], (int32_t)c_t[2]};
-  f.write((const uint8_t*)hdr, sizeof hdr);
-  f.write((const uint8_t*)mins, sizeof(MinPt) * MIN_LEN);
-  f.close();
+  if (t_ok[0]) writeHdr(0);
+  savePhases();
 }
 
 void histLoad() {
-  if (!mins) return;
-  LittleFS.remove("/hist3.bin");  // older formats
+  // older formats
+  LittleFS.remove("/hist3.bin");
   LittleFS.remove("/hist4.bin");
-  for (int i = 0; i < 3; i++) openCoarse(i, net.sim_mode);
-  if (net.sim_mode) return;  // sim mode starts its fine tiers fresh
-  File f = LittleFS.open("/hist5.bin", "r");
+  LittleFS.remove("/hist5.bin");
+  for (int i = 0; i < NT; i++) openTier(i, net.sim_mode);
+  if (net.sim_mode) return;
+  File f = LittleFS.open("/hist6.bin", "r");
   if (!f) return;
-  int32_t hdr[8];
-  if (f.size() == sizeof hdr + sizeof(MinPt) * MIN_LEN && f.read((uint8_t*)hdr, sizeof hdr) == sizeof hdr &&
-      hdr[0] == (int32_t)H_MAGIC && hdr[1] >= 0 && hdr[1] < MIN_LEN && hdr[2] >= 0 && hdr[2] <= MIN_LEN) {
-    f.read((uint8_t*)mins, sizeof(MinPt) * MIN_LEN);
-    min_head = hdr[1]; min_count = hdr[2];
-    saved_epoch = (uint32_t)hdr[3];
-    saved_min_t = (uint32_t)hdr[4] % 60;
-    for (int i = 0; i < 3; i++) saved_c_t[i] = (uint32_t)hdr[5 + i] % C_PERIOD[i];
+  int32_t hdr[6];
+  if (f.size() == sizeof hdr && f.read((uint8_t*)hdr, sizeof hdr) == sizeof hdr && hdr[0] == (int32_t)H_MAGIC) {
+    saved_epoch = (uint32_t)hdr[1];
+    for (int i = 0; i < NT; i++) saved_t[i] = (uint32_t)hdr[2 + i] % T_PERIOD[i];
   }
   f.close();
 }

@@ -922,7 +922,7 @@ nav.tabs button[hidden]{display:none}
     { name: 'hour', period: 3600, len: 92 * 24, minmax: true },
     { name: 'day', period: 86400, len: 730, minmax: true },
   ];
-  const SEC_LEN = 3600;
+  const SEC_LEN = 900;
 
   function newAcc() {
     return { n: 0, cab: 0, cabn: 0, cmin: Infinity, cmax: -Infinity, evap: 0, evapn: 0, emax: -Infinity,
@@ -1016,7 +1016,7 @@ nav.tabs button[hidden]{display:none}
     constructor() { this.mon = new FC.StartMonitor(); this.recs = []; this.days = []; this.dacc = null; }
     record(r, epochS) {
       r.t = Math.floor(epochS);
-      this.recs.push(r); if (this.recs.length > 600) this.recs.shift();
+      this.recs.push(r); if (this.recs.length > 150) this.recs.shift();
       const day = Math.floor(epochS / 86400);
       if (!this.dacc || this.dacc.day !== day) { if (this.dacc) this.closeDay(); this.dacc = { day, n: 0, fails: 0, ms: 0, ms_max: 0, peak: 0, run: 0 }; }
       const d = this.dacc;

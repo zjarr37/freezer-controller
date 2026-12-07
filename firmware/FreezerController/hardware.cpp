@@ -64,8 +64,8 @@ static bool dmaOk = false;
 static bool dmaBegin() {
   const int pins[5] = {PIN_CURRENT, PIN_THERM_CAB, PIN_THERM_EVAP, PIN_HALL, PIN_V5};
   adc_continuous_handle_cfg_t hc = {};
-  hc.max_store_buf_size = 4096;
-  hc.conv_frame_size = 512;
+  hc.max_store_buf_size = 2048;  // ~50 ms of readings
+  hc.conv_frame_size = 256;
   if (adc_continuous_new_handle(&hc, &adcH) != ESP_OK) return false;
   adc_digi_pattern_config_t pat[5] = {};
   for (int i = 0; i < 5; i++) {
@@ -152,7 +152,7 @@ static void perCycle(double a, SecAcc& s, double dt, int cyclesPerSec) {
 
 #if USE_ADC_DMA
 static void samplerDma() {
-  static uint8_t buf[512];
+  static uint8_t buf[256];
   const int cCur = chOf(PIN_CURRENT);
   SecAcc acc;
   // Per-cycle RMS over the current channel. Samples per cycle are measured, not
