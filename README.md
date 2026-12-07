@@ -8,7 +8,7 @@ ESP32 replacement controller for a Whirlpool WZF34X16DW upright freezer, whose s
 - Display on the door, a web app on your WiFi, ntfy phone alerts and commands, and a healthchecks.io heartbeat so you hear about it if the board loses power.
 - Optional door sensor (49E hall): ajar alarm, opens per day, door marks on the graphs. After a long opening, it runs the compressor sooner if it's on the learned pattern.
 - Baseline test: runs the freezer on the learned pattern alone (as if the cabinet sensor had died) while still watching the real temperature. You can run it for 1 hour to 30 days, or with no limit. It ends early if the freezer gets too warm or cold or a fault comes up, then gives you a summary.
-- History up to a year: 1-minute detail for 2 days, 10-minute for 8 days, hourly for 3 months, daily for 2 years. The coarse tiers keep min/max bands, so short spikes still show up. There's also a 1-second view of the last hour (not kept across reboots).
+- History up to two years: 1-minute detail for a day, 10-minute for 8 days, hourly for 3 months, daily for 2 years. The coarse tiers keep min/max bands, so short spikes still show up. There's also a 1-second view of the last hour (not kept across reboots).
 - Crash black box: the last 10 minutes at 1 s, plus the last 30 s at 10 Hz (current, 5 V rail, relay pins), and a snapshot of the tasks. It survives crashes, watchdog resets and brownouts, but not a full power cut. Three crashes in a row put it into safe mode (control only, no network) for 6 hours.
 - Each sensor has an "installed" checkbox, so you can run without the door, 5 V, backup or current sensors.
 - Defrost never cuts a cooling run short: when it comes due mid-run, it waits for the run to finish (up to 60 min), then defrosts while the cabinet is coldest.
@@ -96,7 +96,7 @@ Send these to your command topic: `status` (includes compressor start health if 
 
 ## Memory use
 
-History takes about 115 KB of RAM and the start log about 13 KB; both are saved to flash hourly (so a power cut loses at most the last hour of fine detail, which shows as a gap). The black box uses about 5 KB of RTC-retained RAM, which isn't worn by rewriting. Big web replies (history, events, black box) are streamed in small pieces so memory doesn't fragment over weeks.
+The ESP32 has about 205 KB free at boot, and WiFi plus HTTPS need roughly 100 KB of it, so history is split: the 1-second ring (22 KB) and the minute tier (14 KB) are in RAM, and the 10-minute, hourly and daily tiers live in flash files written a bucket at a time. The start log takes about 13 KB. The minute tier is saved hourly (a power cut loses at most the last hour of fine detail, shown as a gap). Bring-up builds print `[mem]` lines on the Serial Monitor. The black box uses about 5 KB of RTC-retained RAM, which isn't worn by rewriting. Big web replies (history, events, black box) are streamed in small pieces so memory doesn't fragment over weeks.
 
 ## Calibration
 

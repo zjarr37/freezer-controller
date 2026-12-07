@@ -284,7 +284,7 @@ void loop() {
   // Safe mode: after a while (or a 5 s button hold), try normal mode again.
   if (safeMode) {
     static uint32_t held = 0;
-    if (digitalRead(PIN_BUTTON) == LOW) { if (!held) held = millis(); } else held = 0;
+    if (digitalRead(PIN_BUTTON) == LOW || digitalRead(0) == LOW) { if (!held) held = millis(); } else held = 0;  // either button
     if ((held && millis() - held > 5000) || uptimeMs() > (uint64_t)SAFE_MODE_HOURS * 3600000ULL) {
       bbLeaveSafeMode();
       restartReq = true;

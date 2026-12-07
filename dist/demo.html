@@ -917,7 +917,7 @@ nav.tabs button[hidden]{display:none}
   const TE_NAMES = ['', 'user', 'limit', 'warm', 'cold', 'fault', 'sensor'];
   // Tier layout matches the firmware (history.cpp).
   const TIERS = [
-    { name: 'min', period: 60, len: 2 * 24 * 60, minmax: false },
+    { name: 'min', period: 60, len: 24 * 60, minmax: false },
     { name: '10m', period: 600, len: 8 * 24 * 6, minmax: true },
     { name: 'hour', period: 3600, len: 92 * 24, minmax: true },
     { name: 'day', period: 86400, len: 730, minmax: true },
