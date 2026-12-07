@@ -685,8 +685,13 @@ static void pollCommands() {
   cl.setInsecure();
   HTTPClient http;
   http.setTimeout(6000);
-  String since = lastId.length() ? lastId : String(nowEpoch() ? nowEpoch() : 0);
-  if (since == "0") since = "1m";
+  // Ask for everything since the last message we saw, or (before any has
+  // arrived) since our previous check, so nothing sent between checks is missed.
+  // Commands sent before the board came online are ignored.
+  static uint32_t sinceT = 0;
+  uint32_t now = nowEpoch();
+  if (!sinceT) sinceT = now ? now - 5 : 0;
+  String since = lastId.length() ? lastId : sinceT ? String(sinceT) : String("1m");
   String url = String(net.ntfy_server) + "/" + net.ntfy_topic + "/json?poll=1&since=" + since;
   if (!http.begin(cl, url)) return;
   int code = http.GET();
@@ -700,10 +705,14 @@ static void pollCommands() {
       p = e + 1;
       String ev, id, title, m;
       if (!jget(line, "event", ev) || ev != "message") continue;
-      if (jget(line, "id", id)) lastId = id;
+      if (jget(line, "id", id)) {
+        if (id == lastId) continue;  // already handled
+        lastId = id;
+      }
       if (jget(line, "title", title)) continue;  // our own outgoing messages have titles
       if (jget(line, "message", m)) handlePhoneCommand(m);
     }
+    if (!lastId.length() && now) sinceT = now - 2;  // nothing yet: next time, start from this check
   }
   http.end();
 }
