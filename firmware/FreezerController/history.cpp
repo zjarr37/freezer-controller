@@ -292,7 +292,7 @@ void histQuery(double a, double b, int n, JsonOut& o) {
   // One array per field. Each pass locks briefly per small batch, never while sending.
   enum F { F_CAB, F_CMIN, F_CMAX, F_EVAP, F_EMAX, F_AMPS, F_DUTY, F_DOORS, F_FLAGS, F_ST, F_AC, F_AH, F_N };
   static const char* NAMES[F_N] = {"cab", "cab_min", "cab_max", "evap", "evap_max", "amps", "duty", "doors", "flags", "st", "ac", "ah"};
-  static const int DEC[F_N] = {2, 1, 1, 2, 1, 2, 0, 0, 0, 0, 3, 3};
+  static const int DECS[F_N] = {2, 1, 1, 2, 1, 2, 0, 0, 0, 0, 3, 3};
   for (int f = 0; f < F_N; f++) {
     o.str(",\""); o.str(NAMES[f]); o.str("\":");
     if (!mm && (f == F_CMIN || f == F_CMAX || f == F_EMAX)) { o.str("null"); continue; }
@@ -314,7 +314,7 @@ void histQuery(double a, double b, int n, JsonOut& o) {
         double v = f == F_CAB ? u.cab : f == F_CMIN ? u.cmin : f == F_CMAX ? u.cmax : f == F_EVAP ? u.evap
                  : f == F_EMAX ? u.emax : f == F_AMPS ? u.amps : f == F_DUTY ? u.duty : f == F_DOORS ? u.doors
                  : f == F_FLAGS ? u.flags : f == F_ST ? u.st : f == F_AC ? u.ac : u.ah;
-        o.num(v, DEC[f]);
+        o.num(v, DECS[f]);
       }
     }
     o.str("]");
