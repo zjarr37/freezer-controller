@@ -93,6 +93,7 @@ void bbStable() { bb.streak = 0; }
 bool bbRecovered() { bool r = recoveredOnce; recoveredOnce = false; return r; }
 void bbLeaveSafeMode() { bb.streak = SAFE_MODE_CRASHES - 1; bb.recovered = 1; }
 bool bbHave() { return last != nullptr; }
+const char* bbReason() { return last ? lastReason : ""; }
 
 void bbClear() {
   if (last) { free(last); last = nullptr; }

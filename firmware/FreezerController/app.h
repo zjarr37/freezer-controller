@@ -135,6 +135,7 @@ void bbBeat(TaskId t);            // task heartbeat
 void bbNet(NetAct a);             // network activity marker
 void bbStable();                  // called once uptime passes 30 min
 bool bbHave();
+const char* bbReason();      // why the saved black box was recorded
 void bbJson(JsonOut& o);       // streamed
 void bbClear();
 uint8_t bbStreak();

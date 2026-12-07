@@ -13,6 +13,7 @@
 // ============================================================================
 #include "app.h"
 #include <esp_task_wdt.h>
+#include <esp_heap_caps.h>
 #include <time.h>
 
 fc::Controller ctl;
@@ -205,9 +206,18 @@ static void controlTask(void*) {
 }
 
 // ---------------------------------------------------------------- setup / loop
+// Memory report on the Serial Monitor (bring-up diagnostics).
+static void memReport(const char* where) {
+  Serial.printf("[mem] %-16s free %3u KB, biggest block %3u KB, lowest %3u KB\n", where,
+                (unsigned)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024),
+                (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024),
+                (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT) / 1024));
+}
+
 void setup() {
   hwBegin();  // relays forced off before anything else
   Serial.begin(115200);
+  memReport("boot");
   resetReason = resetName();
   g_lock = xSemaphoreCreateRecursiveMutex();
 
@@ -216,6 +226,7 @@ void setup() {
   otaBootCheck();       // a fresh update that keeps crashing goes back to the old firmware
   safeMode = bbStreak() >= SAFE_MODE_CRASHES;
   bool histOk = histBegin() && startsBegin();
+  memReport("after history");
   loadSettings();
   histLoad();
   startsLoad();
@@ -234,17 +245,21 @@ void setup() {
   addEvent(EV_INFO, "Controller started (%s)%s%s", resetReason, simActive ? ", SIMULATION MODE" : "",
            safeMode ? ", SAFE MODE after repeated crashes" : "");
   if (!histOk) addEvent(EV_INFO, "Not enough memory for history");
-  if (bbHave()) addEvent(EV_ALERT, "Black box saved from before the last restart");
+  if (bbHave()) addEvent(EV_ALERT, "Black box saved from before the last restart (%s)", bbReason());
 
   displayBegin();
   bbRegisterTask(TK_LOOP, xTaskGetCurrentTaskHandle());
   xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, nullptr, 1);
   hwStartSampler();
+  memReport("before WiFi");
   if (!safeMode) netBegin();  // may take ~15 s to join WiFi; control is already running
+  memReport("after WiFi");
 }
 
 void loop() {
   bbBeat(TK_LOOP);
+  static uint32_t lastMem = 0;
+  if (millis() < 600000UL && millis() - lastMem > 60000UL) { lastMem = millis(); memReport("running"); }
   if (!safeMode) netLoop();
 
   static uint32_t lastDisp = 0;
