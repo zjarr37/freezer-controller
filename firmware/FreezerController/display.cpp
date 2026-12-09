@@ -232,23 +232,21 @@ void displayBegin() {
 }
 
 // Temperature text with hysteresis: one decimal under 10°, whole degrees from
-// 10° up, and the shown value only changes once the reading has moved most of
-// a step past it, so it doesn't flicker between 1.5 and 1.6 (or 9.9 and 10).
+// 10° up. The shown value only changes once the reading is 0.03° past the
+// halfway point to the next value, so it doesn't flicker between 1.5 and 1.6,
+// or between 9.9 and 10.
+static double quant(double t) {
+  double q = fabs(t) < 9.95 ? round(t * 10) / 10 : round(t);
+  return fabs(q) < 0.05 ? 0 : q;  // no "-0.0"
+}
 static String tempText(double t) {
   static double shown = NAN;
-  static bool dec = true;
   if (isnan(t)) { shown = NAN; return "--"; }
-  bool modeChange = false;
-  if (isnan(shown)) { dec = fabs(t) < 10; modeChange = true; }
-  else if (dec && fabs(t) >= 10.2) { dec = false; modeChange = true; }
-  else if (!dec && fabs(t) < 9.8) { dec = true; modeChange = true; }
-  double step = dec ? 0.1 : 1.0;
-  if (modeChange || fabs(t - shown) > step / 2 + 0.03) {  // 0.03° of hysteresis
-    shown = round(t / step) * step;
-    if (fabs(shown) < step / 2) shown = 0;  // no "-0.0"
-  }
+  double c = quant(t);
+  if (isnan(shown)) shown = c;
+  else if (c != shown && quant(t - (c > shown ? 0.03 : -0.03)) == c) shown = c;
   char b[12];
-  if (dec && fabs(shown) < 9.95) snprintf(b, sizeof b, "%.1f", shown);  // 10.0 / 10.1 show as "10"
+  if (fabs(shown) < 9.95) snprintf(b, sizeof b, "%.1f", shown);
   else snprintf(b, sizeof b, "%ld", lround(shown));
   return String(b);
 }
