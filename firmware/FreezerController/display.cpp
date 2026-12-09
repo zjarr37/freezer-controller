@@ -7,7 +7,7 @@
 // active): state pill, temperature, evap and amps (or the problem), and the
 // next defrost + WiFi.
 //
-// Temperature colour: green = all good, yellow = something to keep an eye on
+// Temperature colour: light blue = all good, yellow = something to keep an eye on
 // (compressor starts on Watch, door open, running on the backup sensor or the
 // learned pattern, safe mode), red and slowly flashing = an alert is active.
 //
@@ -51,7 +51,7 @@ static uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return tft.color565(r, g,
 #define C_INK    rgb(228, 237, 245)
 #define C_MUTED  rgb(140, 160, 180)
 #define C_WHITE  rgb(255, 255, 255)
-#define C_GOOD   rgb(70, 200, 110)
+#define C_GOOD   rgb(110, 200, 255)  // light blue
 #define C_WATCH  rgb(240, 196, 40)
 #define C_BAD    rgb(235, 60, 55)
 #define C_BAD_LO rgb(110, 30, 30)
@@ -248,7 +248,7 @@ static String tempText(double t) {
     if (fabs(shown) < step / 2) shown = 0;  // no "-0.0"
   }
   char b[12];
-  if (dec) snprintf(b, sizeof b, "%.1f", shown);
+  if (dec && fabs(shown) < 9.95) snprintf(b, sizeof b, "%.1f", shown);  // 10.0 / 10.1 show as "10"
   else snprintf(b, sizeof b, "%ld", lround(shown));
   return String(b);
 }
