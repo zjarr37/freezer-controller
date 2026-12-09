@@ -282,6 +282,8 @@ void loop() {
   if (!safeMode) netLoop();
   histPump();
 
+  // Either button: details on screen for 10 s, full brightness for a minute.
+  if (digitalRead(PIN_BUTTON) == LOW || digitalRead(0) == LOW) displayWake();
   static uint32_t lastDisp = 0;
   if (millis() - lastDisp >= 1000) { lastDisp = millis(); displayUpdate(); }
 
