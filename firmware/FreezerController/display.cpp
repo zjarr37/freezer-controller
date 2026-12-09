@@ -1,10 +1,11 @@
 // 1.54" 240x240 ST7789 TFT on the door.
 //
-// Normal screen: just the temperature, as big as it fits, plus a small white
-// arrow that steps up or down to show which way it's heading (a dash = steady).
+// Normal screen: state pill on top, the temperature big underneath, with a
+// degree mark and a small white arrow that nudges up or down a few pixels to
+// show which way it's heading (blank when steady).
 // Detail screen (10 s after a button press, and the whole time an alert is
-// active): state pill + time in state, temperature with decimal, evap and amps
-// (or the problem), and the next defrost + WiFi.
+// active): state pill, temperature, evap and amps (or the problem), and the
+// next defrost + WiFi.
 //
 // Temperature colour: green = all good, yellow = something to keep an eye on
 // (compressor starts on Watch, door open, running on the backup sensor or the
@@ -18,7 +19,6 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
 #include <Fonts/FreeSansBold12pt7b.h>
-#include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSans12pt7b.h>
 #include <Fonts/FreeSans9pt7b.h>
 #include "Digits.h"
@@ -32,13 +32,16 @@ static Adafruit_ST7789 tft(PIN_TFT_CS, PIN_TFT_DC, PIN_TFT_RST);
 static uint32_t wakeUntil = 0, detailUntil = 0;
 
 static const int DETAIL_MS = 10000;
-static const int EDGE = 3;  // border around the big number on the normal screen
+static const int EDGE = 3;       // side border around the big number
+static const int NUDGE = 4;      // how far the trend arrow moves, px
 
-// Detail screen areas (y, height)
-static const int TOP_Y = 6, TOP_H = 32;      // state pill row
-static const int BIG_Y = 44, BIG_H = 104;    // temperature
-static const int MID_Y = 154, MID_H = 34;    // evap + amps, or the problem
-static const int BOT_Y = 196, BOT_H = 34;    // next defrost + WiFi
+// Screen areas (y, height)
+static const int TOP_Y = 6, TOP_H = 32;      // state pill (both screens)
+static const int NUM_Y = 44, NUM_H = 196;    // normal screen: temperature fills the rest
+static const int BIG_Y = 44, BIG_H = 104;    // detail screen: temperature
+static const int MID_Y = 154, MID_H = 34;    // detail: evap + amps, or the problem
+static const int BOT_Y = 196, BOT_H = 34;    // detail: next defrost + WiFi
+static const int DETAIL_DIGITS = 90;         // digit height on the detail screen
 
 static GFXcanvas1* cv = nullptr;  // 240x240, 7.2 KB, shared by everything
 static uint16_t line[240];        // one row of pixels on its way to the screen
@@ -136,66 +139,72 @@ static void drawDigit(int d, int x, int y, int H) {
 
 // Big-number layout, all in fractions of the digit height H.
 static int advPx(int H) { return (DIG_ADV * H + DIG_H / 2) / DIG_H; }
-static int signSlot(int H) { return H * 36 / 100; }   // space kept for '-' even when positive
+static int signW(int H) { return H * 36 / 100; }
 static int dotSlot(int H) { return H * 22 / 100; }
-static int arrowGap(int H) { return H * 6 / 100; }
-static int arrowW(int H) { int w = H * 16 / 100; return w < 12 ? 12 : w; }
+static int colGap(int H) { return H * 5 / 100; }
+static int colW(int H) { int w = H * 17 / 100; return w < 12 ? 12 : w; }  // degree mark + arrow
 static int numberWidth(const String& s, int H) {
-  int w = signSlot(H) + arrowGap(H) + arrowW(H);
-  if (s == "--") return w + advPx(H);
+  if (s == "--") return 2 * advPx(H);
+  int w = colGap(H) + colW(H);
   for (unsigned i = 0; i < s.length(); i++) {
     char c = s[i];
-    w += c == '.' ? dotSlot(H) : (c >= '0' && c <= '9') ? advPx(H) : 0;
+    w += c == '-' ? signW(H) : c == '.' ? dotSlot(H) : (c >= '0' && c <= '9') ? advPx(H) : 0;
   }
   return w;
 }
 
-// Draws the number centred on (cx, cy). The sign sits in its own slot, so a
-// minus appearing or going away doesn't move the digits. Returns the x of the
-// arrow column (to the right of the digits).
+// Digit height for the normal screen: the same for every reading, sized so the
+// widest likely one ("-8.8") fits between the borders.
+static int normalDigitH() {
+  int H = (240 - 2 * EDGE) * 100 / numberWidth("-8.8", 100);
+  return H > NUM_H - 16 ? NUM_H - 16 : H;
+}
+
+// Draws the number (and degree mark) centred as a group on (cx, cy).
+// Returns the x of the right-hand column that holds the degree mark and arrow.
 static int drawNumber(const String& s, int cx, int cy, int H) {
   int x = cx - numberWidth(s, H) / 2;
   int top = cy - H / 2;
-  bool blank = s == "--";
-  bool neg = !blank && s.length() && s[0] == '-';
   int bar = H * 11 / 100;
-  if (neg || blank) cv->fillRect(x + H * 3 / 100, cy - bar / 2, H * 28 / 100, bar, 1);
-  x += signSlot(H);
-  if (blank) {  // no reading: a second dash where the digits go
-    cv->fillRect(x + H * 6 / 100, cy - bar / 2, advPx(H) - H * 12 / 100, bar, 1);
-    x += advPx(H);
-  } else {
-    for (unsigned i = 0; i < s.length(); i++) {
-      char c = s[i];
-      if (c >= '0' && c <= '9') { drawDigit(c - '0', x, top, H); x += advPx(H); }
-      else if (c == '.') {
-        int d = H * 14 / 100;
-        cv->fillRect(x + (dotSlot(H) - d) / 2, top + H - d, d, d, 1);
-        x += dotSlot(H);
-      }
+  if (s == "--") {  // no reading
+    for (int i = 0; i < 2; i++) cv->fillRect(x + i * advPx(H) + H * 8 / 100, cy - bar / 2, advPx(H) - H * 16 / 100, bar, 1);
+    return -1;
+  }
+  for (unsigned i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '-') { cv->fillRect(x + H * 3 / 100, cy - bar / 2, H * 28 / 100, bar, 1); x += signW(H); }
+    else if (c >= '0' && c <= '9') { drawDigit(c - '0', x, top, H); x += advPx(H); }
+    else if (c == '.') {
+      int d = H * 14 / 100;
+      cv->fillRect(x + (dotSlot(H) - d) / 2, top + H - d, d, d, 1);
+      x += dotSlot(H);
     }
   }
-  return x + arrowGap(H);
+  x += colGap(H);
+  // degree ring at the top of the column
+  int cw = colW(H), r = cw * 42 / 100, th = H * 4 / 100 < 2 ? 2 : H * 4 / 100;
+  for (int k = 0; k < th; k++) cv->drawCircle(x + cw / 2, top + r + 1, r - k, 1);
+  return x;
 }
 
-// Small arrow: steps one position per update across 3 positions spanning half
-// the number height, middle one on the number's centreline. dir 0 = steady dash.
+// Rows the arrow can occupy: centred on the digits' centreline.
+static int arrowH(int H) { return colW(H) * 11 / 10; }
+static int arrowTop(int cy, int H) { return cy - arrowH(H) / 2 - NUDGE - 1; }
+static int arrowRows(int H) { return arrowH(H) + 2 * NUDGE + 2; }
+
+// Small arrow in the column: steps NUDGE px per update across 3 positions in
+// the direction the temperature is going. Nothing when steady.
 static void drawArrow(int x, int cy, int H, int dir, int phase) {
-  int aw = arrowW(H);
-  int mid = x + aw / 2;
-  if (dir == 0) {
-    int t = aw / 5 < 2 ? 2 : aw / 5;
-    cv->fillRect(x, cy - t / 2, aw, t, 1);
-    return;
-  }
-  int step = H / 4;
-  int y = dir > 0 ? cy + step - phase * step : cy - step + phase * step;  // arrow centre
-  int ah = aw * 11 / 10, head = aw * 6 / 10, stem = aw * 36 / 100;
+  if (dir == 0 || x < 0) return;
+  int aw = colW(H) * 85 / 100, ax = x + (colW(H) - aw) / 2;
+  int y = cy + dir * NUDGE - dir * phase * NUDGE;  // centre: low -> mid -> high when rising
+  int ah = arrowH(H), head = aw * 6 / 10, stem = aw * 36 / 100;
   if (stem < 3) stem = 3;
+  int mid = ax + aw / 2;
   int tip = y - dir * ah / 2;      // pointy end
   int back = tip + dir * head;     // back edge of the head
   int tail = y + dir * ah / 2;
-  cv->fillTriangle(mid, tip, x, back, x + aw - 1, back, 1);
+  cv->fillTriangle(mid, tip, ax, back, ax + aw - 1, back, 1);
   int ya = back < tail ? back : tail, yb = back < tail ? tail : back;
   cv->fillRect(mid - stem / 2, ya, stem, yb - ya + 1, 1);
 }
@@ -222,11 +231,25 @@ void displayBegin() {
   if (cv) cv->setTextWrap(false);
 }
 
-static String fmtTemp(double v, bool decimals) {
-  if (isnan(v)) return "--";
+// Temperature text with hysteresis: one decimal under 10°, whole degrees from
+// 10° up, and the shown value only changes once the reading has moved most of
+// a step past it, so it doesn't flicker between 1.5 and 1.6 (or 9.9 and 10).
+static String tempText(double t) {
+  static double shown = NAN;
+  static bool dec = true;
+  if (isnan(t)) { shown = NAN; return "--"; }
+  bool modeChange = false;
+  if (isnan(shown)) { dec = fabs(t) < 10; modeChange = true; }
+  else if (dec && fabs(t) >= 10.2) { dec = false; modeChange = true; }
+  else if (!dec && fabs(t) < 9.8) { dec = true; modeChange = true; }
+  double step = dec ? 0.1 : 1.0;
+  if (modeChange || fabs(t - shown) > step / 2 + 0.03) {  // 0.03° of hysteresis
+    shown = round(t / step) * step;
+    if (fabs(shown) < step / 2) shown = 0;  // no "-0.0"
+  }
   char b[12];
-  if (!decimals || fabs(v) >= 9.95) snprintf(b, sizeof b, "%ld", lround(v));  // lround(-0.3) = 0: no "-0"
-  else snprintf(b, sizeof b, "%.1f", v);
+  if (dec) snprintf(b, sizeof b, "%.1f", shown);
+  else snprintf(b, sizeof b, "%ld", lround(shown));
   return String(b);
 }
 static String fmt1(double v) {
@@ -239,7 +262,7 @@ static String fmt1(double v) {
 // ---------------------------------------------------------------- trend
 
 // Which way the temperature is heading: compares the newest few samples with
-// the oldest few over a ~5 minute window (5 sim-minutes... per second in sim).
+// the oldest few over a ~5 minute window (sampled faster in sim mode).
 static int trendDir(double t) {
   static float ring[30];
   static int n = 0, head = 0;
@@ -264,11 +287,11 @@ static int trendDir(double t) {
 
 // ---------------------------------------------------------------- update
 
-static String lastNum, lastTop, lastDur, lastMid, lastBot;
+static String lastNum, lastTop, lastMid, lastBot;
 static uint16_t lastTc = 0, lastSc = 0, lastMc = 0;
-static int lastArrowX = 0;
+static int lastColX = -1;
 static void forgetScreen() {
-  lastNum = lastTop = lastDur = lastMid = lastBot = "";
+  lastNum = lastTop = lastMid = lastBot = "";
   lastTc = lastSc = lastMc = 0;
 }
 
@@ -284,33 +307,58 @@ static void textBand(int y, int h, const String& txt, uint16_t fg) {
   blit(0, y, 240, h, fg, C_BG);
 }
 
-// The number + arrow inside band (y, h). Redraws the digits only when they
-// change; the arrow column is sent every update so it steps along.
+// The number inside band (y, h). Redraws the digits only when they change;
+// the little arrow area is sent every update (in white) so it steps along.
 static void tempBand(int y, int h, int H, const String& num, uint16_t tc, int dir, int phase) {
   int cy = y + h / 2;
-  int aw = arrowW(H);
+  int cw = colW(H), ay = arrowTop(cy, H), ah = arrowRows(H);
   if (num != lastNum || tc != lastTc) {
     clearArea(0, y, 240, h);
-    lastArrowX = drawNumber(num, 120, cy, H);
-    // send everything except the arrow column, which goes in white below
-    blit(0, y, lastArrowX, h, tc, C_BG);
-    blit(lastArrowX + aw, y, 240 - lastArrowX - aw, h, tc, C_BG);
+    lastColX = drawNumber(num, 120, cy, H);
+    if (lastColX < 0) { blit(0, y, 240, h, tc, C_BG); lastNum = num; lastTc = tc; return; }
+    // send everything except the arrow's little box
+    blit(0, y, lastColX, h, tc, C_BG);
+    blit(lastColX + cw, y, 240 - lastColX - cw, h, tc, C_BG);
+    blit(lastColX, y, cw, ay - y, tc, C_BG);
+    blit(lastColX, ay + ah, cw, y + h - ay - ah, tc, C_BG);
     lastNum = num; lastTc = tc;
   }
-  clearArea(lastArrowX, y, aw, h);
-  drawArrow(lastArrowX, cy, H, dir, phase);
-  blit(lastArrowX, y, aw, h, C_WHITE, C_BG);
+  if (lastColX < 0) return;
+  clearArea(lastColX, ay, cw, ah);
+  drawArrow(lastColX, cy, H, dir, phase);
+  blit(lastColX, ay, cw, ah, C_WHITE, C_BG);
+}
+
+// State pill, centred and sized to its text.
+static void pillRow(fc::State st) {
+  static const char* NAMES[] = {"STARTING", "IDLE", "COOLING", "DEFROST", "DRAINING", "TEST"};
+  String top = String(NAMES[st < fc::ST_COUNT ? st : 0]);
+  if (simActive) top = "SIM " + top;
+  uint16_t sc = stateColor(st);
+  if (top == lastTop && sc == lastSc) return;
+  const GFXfont* pf = &FreeSansBold12pt7b;
+  cv->setFont(pf);
+  int tw = textWidth(*cv, top);
+  int pw = tw + 32;
+  int px = (240 - pw) / 2;
+  tft.fillRect(0, TOP_Y, 240, TOP_H, C_BG);
+  tft.fillRoundRect(px, TOP_Y, pw, TOP_H, TOP_H / 2, sc);
+  clearArea(px + 14, TOP_Y + 3, tw + 4, TOP_H - 6);
+  cv->setCursor(px + 16, TOP_Y + 24);
+  cv->print(top);
+  blit(px + 14, TOP_Y + 3, tw + 4, TOP_H - 6, C_WHITE, sc);
+  lastTop = top; lastSc = sc;
 }
 
 void displayUpdate() {
   if (!cv || !cv->getBuffer()) return;
   // Snapshot under the lock, draw outside it.
-  fc::State st; uint32_t st_s; fc::Source src; double t, evap, amps, defh, test_h; uint32_t mask;
+  fc::State st; fc::Source src; double t, evap, amps, defh, test_h; uint32_t mask;
   bool testing, doorOpen;
   int8_t health;
   {
     Lock l;
-    st = ctl.state(); st_s = ctl.stateSeconds(); src = ctl.source();
+    st = ctl.state(); src = ctl.source();
     testing = ctl.baselineTest();
     t = testing ? live.cab : src == fc::SRC_BACKUP ? live.bak : live.cab;
     evap = live.evap; amps = live.amps; mask = ctl.alertMask();
@@ -333,7 +381,8 @@ void displayUpdate() {
   if (mask) b = b < 60 ? 60 : b;  // problems stay readable
   setBacklight(b);
 
-  // Colour and trend
+  // Number, colour and trend
+  String num = tempText(noReading ? NAN : t);
   bool watch = health == 1 || doorOpen || safeMode || (src != fc::SRC_CAB && !testing);
   static bool blinkOn = true;
   blinkOn = !blinkOn;
@@ -347,55 +396,27 @@ void displayUpdate() {
   static int8_t lastDetail = -1;
   if (detail != lastDetail) {
     forgetScreen();
-    if (detail) tft.fillScreen(C_BG);  // the normal screen repaints all of itself
+    tft.fillScreen(C_BG);
     lastDetail = detail;
   }
 
+  pillRow(st);
+
   if (!detail) {
-    // ---- Normal screen: one whole number, as big as fits inside the border
-    String num = noReading ? String("--") : fmtTemp(t, false);
-    int H = 240 - 2 * EDGE;
+    // Normal screen: same digit size whatever the reading; a 3-digit reading
+    // (sensor fault territory) shrinks to fit.
+    int H = normalDigitH();
     int w = numberWidth(num, H);
     if (w > 240 - 2 * EDGE) H = H * (240 - 2 * EDGE) / w;
-    tempBand(0, 240, H, num, tc, dir, phase);
+    tempBand(NUM_Y, NUM_H, H, num, tc, dir, phase);
     return;
   }
 
   // ---- Detail screen
-  // Top: state pill (sized to its text) + time in state
-  static const char* NAMES[] = {"STARTING", "IDLE", "COOLING", "DEFROST", "DRAINING", "TEST"};
-  String top = String(NAMES[st < fc::ST_COUNT ? st : 0]);
-  if (simActive) top = "SIM " + top;
-  uint32_t m = st_s / 60;
-  String dur = m < 60 ? String(m) + "m" : String(m / 60) + "h" + (m % 60 < 10 ? "0" : "") + String(m % 60);
-  uint16_t sc = stateColor(st);
-  if (top != lastTop || sc != lastSc) {
-    // Long names ("SIM DRAINING") use a smaller font so the pill never runs into the time.
-    const GFXfont* pf = &FreeSansBold12pt7b;
-    cv->setFont(pf);
-    int tw = textWidth(*cv, top);
-    if (tw > 136) { pf = &FreeSansBold9pt7b; cv->setFont(pf); tw = textWidth(*cv, top); }
-    int pw = tw + 28;
-    if (pw > 164) pw = 164;
-    tft.fillRect(0, TOP_Y, 172, TOP_H, C_BG);
-    tft.fillRoundRect(6, TOP_Y, pw, TOP_H, TOP_H / 2, sc);
-    clearArea(20, TOP_Y + 3, pw - 24, TOP_H - 6);
-    cv->setCursor(20, TOP_Y + (pf == &FreeSansBold12pt7b ? 24 : 22));
-    cv->print(top);
-    blit(20, TOP_Y + 3, pw - 24, TOP_H - 6, C_WHITE, sc);
-    lastTop = top; lastSc = sc;
-  }
-  if (dur != lastDur) {
-    clearArea(172, TOP_Y, 68, TOP_H);
-    cv->setFont(&FreeSans12pt7b);
-    cv->setCursor(236 - textWidth(*cv, dur), TOP_Y + 23);
-    cv->print(dur);
-    blit(172, TOP_Y, 68, TOP_H, C_MUTED, C_BG);
-    lastDur = dur;
-  }
-
-  // Temperature, with a decimal under 10°
-  tempBand(BIG_Y, BIG_H, 92, noReading ? String("--") : fmtTemp(t, true), tc, dir, phase);
+  int H = DETAIL_DIGITS;
+  int w = numberWidth(num, H);
+  if (w > 240 - 2 * EDGE) H = H * (240 - 2 * EDGE) / w;
+  tempBand(BIG_Y, BIG_H, H, num, tc, dir, phase);
 
   // Evap + amps, or the problem
   String mid;
