@@ -45,8 +45,11 @@
 #define THERM_OPEN_MV    3000     // above this = thermistor disconnected
 #define THERM_SHORT_MV   60       // below this = thermistor shorted
 #define ACS_MV_PER_A     185.0    // ACS712-05B
-#define ACS_DIV_RATIO    1.5      // 10k (top) / 20k (bottom) divider: pin mV x 1.5
-#define V5_DIV_RATIO     2.0      // 10k / 10k divider on the 5 V monitor
+// Default divider resistors (all changeable in Settings -> Advanced)
+#define ACS_R_TOP_DEFAULT 10000.0  // current sensor: ribbon 9 -> top -> GPIO 32
+#define ACS_R_BOT_DEFAULT 20000.0  //                 GPIO 32 -> bottom -> GND
+#define V5_R_TOP_DEFAULT  10000.0  // 5 V monitor:    5 V -> top -> GPIO 36
+#define V5_R_BOT_DEFAULT  10000.0  //                 GPIO 36 -> bottom -> GND
 // Continuous ADC sampling (DMA): current measured every mains cycle (60/s), which
 // the compressor start monitor needs. Set to 0 to fall back to the older
 // 10-readings-a-second method if the continuous driver gives trouble.

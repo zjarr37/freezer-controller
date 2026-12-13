@@ -64,6 +64,8 @@ Then:
 
 **Divider resistor**: 22 kΩ centers the readings on freezer temperatures. 10 kΩ works too, just set *Settings → Advanced → Thermistor divider resistor* to 10000.
 
+**Other resistor values**: every divider's resistors are settings (*Settings → Advanced*): thermistor divider, current sensor top/bottom, 5 V monitor top/bottom. Use whatever you have close to the values above and enter what you actually fitted. For the current sensor, keep the bottom resistor at least about twice the top one so the pin stays under 3.3 V even if the sensor output maxes out.
+
 **Door sensor**: run the 49E from 3V3, not 5 V (at 5 V its output can swing past what the ESP32 pin tolerates). Mount it on the door edge near the door box, with a small magnet on the cabinet frame so it sits within about 10 mm when the door is closed. Either magnet pole works. Mount it on the **handle side** (near the hinge a door that's open 5 mm at the handle moves about 1 mm). Then in *Settings → Sensors installed*, tick *Door sensor*, save, and tap the two calibration buttons: door closed, then door held *barely ajar* (the smallest gap you want caught). It trips halfway between them. Keep the closed reading off the rails, around 2.5–2.9 V (or 0.4–0.8 V with the magnet flipped): too close and the 49E saturates and stops seeing small gaps. The app warns you if it's saturated. The live reading is shown under the buttons.
 
 **5 V monitor**: two equal resistors halve the rail so GPIO 36 sees about 2.5 V. Take the 5 V from the door box end of the ribbon, so it also catches voltage drop along the ribbon. Tick *5 V rail monitor* in settings. It alerts below 4.6 V by default, and the reading goes into the crash black box.

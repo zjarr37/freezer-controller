@@ -119,8 +119,16 @@ static double readMv(int pin) {
   return readMvBurst(pin);
 }
 
-// Current sensor sanity: the ACS712 idles at mid-supply; far off means unplugged.
-static bool acsMeanOk(double meanMv) { return meanMv >= 1100 && meanMv <= 2300; }
+// Divider ratios from the resistor settings (sensor mV = pin mV x ratio).
+static double acsRatio() { return (net.acs_r_top + net.acs_r_bot) / net.acs_r_bot; }
+static double v5Ratio() { return (net.v5_r_top + net.v5_r_bot) / net.v5_r_bot; }
+
+// Current sensor sanity: the ACS712 idles at mid-supply (about 2.5 V at the
+// sensor); far off means unplugged, unpowered, or the divider setting is wrong.
+static bool acsMeanOk(double meanPinMv) {
+  double mv = meanPinMv * acsRatio();
+  return mv >= 1650 && mv <= 3450;
+}
 
 // ------------------------------------------------------------------ sampler task
 struct SecAcc {
@@ -138,7 +146,7 @@ static void perCycle(double a, SecAcc& s, double dt, int cyclesPerSec) {
   if (++fastCount >= cyclesPerSec / 10) {
     fastCount = 0;
     double fa = s.fastN ? sqrt(s.fastSq / s.fastN) : NAN;
-    double v = ctl.s.v5_sensor ? readMv(PIN_V5) * V5_DIV_RATIO / 1000.0 : NAN;
+    double v = ctl.s.v5_sensor ? readMv(PIN_V5) * v5Ratio() / 1000.0 : NAN;
     if (!isnan(v)) { s.sumV += v; s.nv++; }
     bbFast(amps20(fa), v25(v), relayBits());
     s.fastSq = 0; s.fastN = 0;
@@ -182,7 +190,7 @@ static void samplerDma() {
           double a = NAN;
           if (acsMeanOk(mean)) {
             double sq = 0;
-            for (int k = 0; k < nc; k++) { double d = (cyc[k] - mean) * ACS_DIV_RATIO; sq += d * d; }
+            for (int k = 0; k < nc; k++) { double d = (cyc[k] - mean) * acsRatio(); sq += d * d; }
             a = sqrt(sq / nc) / ACS_MV_PER_A;
           }
           if (simActive) a = simAmps;
@@ -221,7 +229,7 @@ static double cycleRmsBurst() {
   mean /= N;
   if (!acsMeanOk(mean)) return NAN;  // sensor unplugged / ribbon broken
   double sq = 0;
-  for (int i = 0; i < N; i++) { double d = (buf[i] - mean) * ACS_DIV_RATIO; sq += d * d; }
+  for (int i = 0; i < N; i++) { double d = (buf[i] - mean) * acsRatio(); sq += d * d; }
   return sqrt(sq / N) / ACS_MV_PER_A;
 }
 

@@ -14,6 +14,8 @@ struct NetSettings {
   uint32_t bright = 70;
   bool night_dim = true;
   double div_r = DIV_R_DEFAULT;
+  double acs_r_top = ACS_R_TOP_DEFAULT, acs_r_bot = ACS_R_BOT_DEFAULT;  // current sensor divider
+  double v5_r_top = V5_R_TOP_DEFAULT, v5_r_bot = V5_R_BOT_DEFAULT;      // 5 V monitor divider
   bool sim_mode = START_IN_SIM_MODE;
   uint32_t sim_speed = 60;
   char ota_pw[33] = "";        // firmware update password (blank = updates off)

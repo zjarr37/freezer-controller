@@ -814,6 +814,8 @@ const SCHEMA = [
     ['heater_min_a', 'Heater draws at least', 'num', 'A', 0.1], ['off_max_a', 'Everything off draws under', 'num', 'A', 0.1],
     ['stall_a', 'Stall above', 'num', 'A', 0.1], ['stall_s', 'For', 'num', 's', 1],
     ['fallback_bias', 'Fallback runs colder by', 'num', '×', 0.05], ['div_r', 'Thermistor divider resistor', 'num', 'Ω', 100],
+    ['acs_r_top', 'Current sensor divider: top (sensor to pin)', 'num', 'Ω', 100], ['acs_r_bot', 'Current sensor divider: bottom (pin to GND)', 'num', 'Ω', 100],
+    ['v5_r_top', '5 V monitor divider: top (5 V to pin)', 'num', 'Ω', 100], ['v5_r_bot', '5 V monitor divider: bottom (pin to GND)', 'num', 'Ω', 100],
     ['sim_mode', 'Simulation mode (relays off; board restarts)', 'bool'], ['sim_speed', 'Simulation speed', 'num', '×', 1],
   ], buttons: [['crash_test', 'Crash on purpose (tests the black box)']] },
 ];
