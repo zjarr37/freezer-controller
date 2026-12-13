@@ -23,8 +23,8 @@
 #define USE_DS18B20 1
 
 // ---- Pins (ESP32 DevKit, WROOM-32) -----------------------------------------
-#define PIN_RELAY_COMP   26   // relay module IN (jumper on H = high trigger)
-#define PIN_RELAY_HEAT   27
+#define PIN_RELAY_COMP   27   // relay module IN (jumper on H = high trigger)
+#define PIN_RELAY_HEAT   26
 #define PIN_THERM_CAB    34   // ADC1 only (ADC2 doesn't work with WiFi on)
 #define PIN_THERM_EVAP   35
 #define PIN_CURRENT      32   // ACS712 output through a 10k/20k divider

@@ -15,8 +15,8 @@ Two boxes connected by one 10-conductor ribbon under the door gasket (hinge side
 | 2 | +5 V | HLK-5M05 +Vo | ESP32 **VIN** |
 | 3 | GND | HLK-5M05 −Vo | ESP32 **GND** |
 | 4 | GND | HLK-5M05 −Vo | ESP32 **GND** |
-| 5 | Compressor relay | Comp relay **IN** | GPIO **26** |
-| 6 | Heater relay | Heater relay **IN** | GPIO **27** |
+| 5 | Heater relay | Heater relay **IN** | GPIO **26** |
+| 6 | Compressor relay | Comp relay **IN** | GPIO **27** |
 | 7 | Cabinet thermistor | CN2 pin 2 | GPIO **34** (+ divider) |
 | 8 | Evap thermistor | CN2 pin 4 | GPIO **35** (+ divider) |
 | 9 | Current sensor | ACS712 **OUT** | GPIO **32** (+ divider) |
