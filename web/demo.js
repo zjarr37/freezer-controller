@@ -17,7 +17,7 @@
 
   function newAcc() {
     return { n: 0, cab: 0, cabn: 0, cmin: Infinity, cmax: -Infinity, evap: 0, evapn: 0, emax: -Infinity,
-      amps: -1, an: 0, ac: 0, ah: 0, comp: 0, doors: 0, flags: 0, st: 0 };
+      amps: -1, an: 0, ac: 0, ah: 0, comp: 0, doors: 0, flags: 0, st: 0, v5: 0, v5n: 0, v5min: Infinity };
   }
   const r2 = (v) => Math.round(v * 100) / 100;
   const r3 = (v) => Math.round(v * 1000) / 1000;
@@ -28,7 +28,8 @@
     return { cab: x.cab, cab_min: x.cab, cab_max: x.cab, evap: x.evap, evap_max: x.evap, amps: x.amps,
       duty: x.comp ? 100 : 0, doors: (x.door === 1 && !(prev && prev.door === 1)) ? 1 : 0,
       flags: (x.test ? 4 : 0) | (x.door === 1 ? 8 : 0) | (out ? 2 : 0) | (x.st === FC.ST.DEFROST ? 1 : 0),
-      st: out ? 9 : x.st, ac: x.amps == null ? null : (x.comp ? x.amps : 0), ah: x.amps == null ? null : (x.heat ? x.amps : 0) };
+      st: out ? 9 : x.st, ac: x.amps == null ? null : (x.comp ? x.amps : 0), ah: x.amps == null ? null : (x.heat ? x.amps : 0),
+      v5: x.v5 == null ? null : x.v5, v5_min: x.v5 == null ? null : x.v5 };
   }
 
   class History {
@@ -42,6 +43,7 @@
         if (x.cab != null) { a.cab += x.cab; a.cabn++; a.cmin = Math.min(a.cmin, x.cab); a.cmax = Math.max(a.cmax, x.cab); }
         if (x.evap != null) { a.evap += x.evap; a.evapn++; a.emax = Math.max(a.emax, x.evap); }
         if (x.amps != null) { a.amps = Math.max(a.amps, x.amps); a.an++; if (x.comp) a.ac += x.amps; if (x.heat) a.ah += x.amps; }
+        if (x.v5 != null) { a.v5 += x.v5; a.v5n++; a.v5min = Math.min(a.v5min, x.v5); }
         if (x.comp) a.comp++;
         a.doors += x.doorEdge || 0;
         a.flags |= (x.st === FC.ST.DEFROST ? 1 : 0) | (x.outage ? 2 : 0) | (x.test ? 4 : 0) | (x.door === 1 ? 8 : 0);
@@ -54,6 +56,7 @@
             amps: a.amps >= 0 ? r2(a.amps) : null, duty: Math.round(100 * a.comp / a.n), doors: a.doors, flags: a.flags,
             st: T.minmax ? ((a.flags & 2) ? 9 : (a.flags & 1) ? 3 : 1) : a.st,
             ac: a.an ? Math.round(a.ac / a.an * 50) / 50 : null, ah: a.an ? Math.round(a.ah / a.an * 50) / 50 : null,
+            v5: a.v5n ? r2(a.v5 / a.v5n) : null, v5_min: a.v5n ? r2(a.v5min) : null,
           });
           if (T.pts.length > T.len) T.pts.shift();
           T.acc = newAcc();
@@ -83,17 +86,18 @@
       const mm = !!T.minmax || k > 1;
       const out = { tier: T.name, step: k * P, ago: T.phase + (cnt0 - 1 - iOld - (k - 1) / 2 + 0.5) * P, n: nb,
         cab: [], cab_min: mm ? [] : null, cab_max: mm ? [] : null, evap: [], evap_max: mm ? [] : null,
-        amps: [], duty: [], doors: [], flags: [], st: [], ac: [], ah: [] };
+        amps: [], duty: [], doors: [], flags: [], st: [], ac: [], ah: [], v5: [], v5_min: mm ? [] : null };
       const pt = (i) => T.isSec ? secPoint(T.pts[i], T.pts[i - 1]) : T.pts[i];
       for (let j = 0; j < nb; j++) {
         const s0 = iOld + j * k, s1 = Math.min(iNew + 1, s0 + k);
-        let sc = 0, nc = 0, mn = Infinity, mx = -Infinity, se = 0, ne = 0, ex = -Infinity, am = -1, sd = 0, nd = 0, dr = 0, fl = 0, st = 1, sac = 0, sah = 0, na = 0;
+        let sc = 0, nc = 0, mn = Infinity, mx = -Infinity, se = 0, ne = 0, ex = -Infinity, am = -1, sd = 0, nd = 0, dr = 0, fl = 0, st = 1, sac = 0, sah = 0, na = 0, sv = 0, nv = 0, vmn = Infinity;
         for (let i = s0; i < s1; i++) {
           const p = pt(i);
           if (p.cab != null) { sc += p.cab; nc++; mn = Math.min(mn, p.cab_min != null ? p.cab_min : p.cab); mx = Math.max(mx, p.cab_max != null ? p.cab_max : p.cab); }
           if (p.evap != null) { se += p.evap; ne++; ex = Math.max(ex, p.evap_max != null ? p.evap_max : p.evap); }
           if (p.amps != null && p.amps > am) am = p.amps;
           if (p.ac != null) { sac += p.ac; sah += p.ah || 0; na++; }
+          if (p.v5 != null) { sv += p.v5; nv++; vmn = Math.min(vmn, p.v5_min != null ? p.v5_min : p.v5); }
           sd += p.duty; nd++; dr += p.doors; fl |= p.flags; st = p.st;
         }
         out.cab.push(nc ? r2(sc / nc) : null); out.evap.push(ne ? r2(se / ne) : null);
@@ -101,6 +105,7 @@
         out.amps.push(am >= 0 ? r2(am) : null); out.duty.push(nd ? Math.round(sd / nd) : 0);
         out.doors.push(dr); out.flags.push(fl); out.st.push(st);
         out.ac.push(na ? r3(sac / na) : null); out.ah.push(na ? r3(sah / na) : null);
+        out.v5.push(nv ? r2(sv / nv) : null); if (mm) out.v5_min.push(nv ? r2(vmn) : null);
       }
       return out;
     }
@@ -240,7 +245,7 @@
       this.hist.add({
         cab: c.s.cab_sensor ? r2(m.r_cab) : null, evap: c.s.evap_sensor ? r2(m.r_evap) : null,
         amps: c.s.current_sensor ? r2(m.r_amps) : null, st, comp: o.comp ? 1 : 0, heat: o.heater ? 1 : 0,
-        door: c.s.door_sensor ? m.r_door : -1, doorEdge: edge, test: c.p.test.active, v5: m.r_v5,
+        door: c.s.door_sensor ? m.r_door : -1, doorEdge: edge, test: c.p.test.active, v5: c.s.v5_sensor ? r2(m.r_v5) : null,
       });
     }
 

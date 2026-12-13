@@ -54,6 +54,7 @@ struct Live {
 // One sample per second, fed to the history and the black box.
 struct Sample {
   double cab, evap, amps;   // NAN = no reading
+  double v5;                // 5 V rail (NAN = monitor off)
   uint8_t st;               // fc::State, 9 = power out (sim)
   bool comp, heat, test, outage;
   int8_t door;              // 1 open, 0 closed, <0 unknown

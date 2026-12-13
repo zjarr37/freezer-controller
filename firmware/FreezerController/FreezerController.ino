@@ -63,11 +63,11 @@ static void afterStep(const fc::Inputs& in, uint64_t clock, bool outage) {
   live.cab = in.cab_f; live.evap = in.evap_f; live.bak = in.backup_f; live.amps = in.amps;
   live.v5 = in.v5; live.door = in.door;
   fc::Outputs o = ctl.outputs();
-  Sample smp = {in.cab_f, in.evap_f, in.amps, (uint8_t)ctl.state(), o.comp, o.heater, ctl.baselineTest(), outage,
-                ctl.s.door_sensor ? in.door : (int8_t)-1, 0};
+  Sample smp = {in.cab_f, in.evap_f, in.amps, ctl.s.v5_sensor ? in.v5 : NAN, (uint8_t)ctl.state(), o.comp, o.heater,
+                ctl.baselineTest(), outage, ctl.s.door_sensor ? in.door : (int8_t)-1, 0};
   if (outage) {
     live.cab = live.evap = live.bak = live.amps = live.v5 = NAN;
-    smp.cab = smp.evap = smp.amps = NAN;
+    smp.cab = smp.evap = smp.amps = smp.v5 = NAN;
     smp.comp = smp.heat = false;
   } else {
     fc::State st = ctl.state();

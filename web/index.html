@@ -194,6 +194,11 @@ nav.tabs button[hidden]{display:none}
     <div class="cardh">Current draw <span class="muted small">peak</span></div>
     <div class="fig short zoom" id="histA"><svg></svg></div>
   </div>
+  <div class="card" id="histVCard" hidden>
+    <div class="cardh"><span>5 V supply</span><span class="muted small" id="v5Note"></span></div>
+    <div class="fig short zoom" id="histV"><svg></svg></div>
+    <p class="muted small" style="margin:8px 0 0">Average, with the lowest dip in each step in red once zoomed out. A healthy supply stays steady around 5.0 V.</p>
+  </div>
   <div class="card">
     <div class="cardh"><span>Energy <span class="muted small">for this window, estimated</span></span><span class="muted small" id="enNote"></span></div>
     <dl class="kv" id="enKv"></dl>
@@ -654,6 +659,15 @@ function drawHist() {
   $('dutyNote').textContent = dv.length ? 'avg ' + Math.round(dv.reduce((a, b) => a + b, 0) / dv.length) + '%' : '';
   chart($('histD'), histData, { win, series: [{ k: 'duty', c: 'var(--cool)', w: 1.8 }], min: 0, max: 100, minSpan: 10, coarse: true, unit: '%' });
   chart($('histA'), histData, { win, series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, coarse });
+  const vv = (histData.v5 || []).filter((v) => v != null);
+  $('histVCard').hidden = !vv.length;
+  if (vv.length) {
+    const lo = Math.min(...(histData.v5_min || histData.v5).filter((v) => v != null));
+    $('v5Note').textContent = 'avg ' + (vv.reduce((a, b) => a + b, 0) / vv.length).toFixed(2) + ' V, low ' + lo.toFixed(2) + ' V';
+    const ser = [{ k: 'v5', c: 'var(--ink)', w: 1.4 }];
+    if (histData.v5_min) ser.unshift({ k: 'v5_min', c: '#d1495b', w: 1 });
+    chart($('histV'), histData, { win, series: ser, minSpan: 0.2, coarse });
+  }
   drawEnergy();
   const b = S.bl;
   $('blState').textContent = b.ready ? 'ready' : `learning ${b.n}/20`;

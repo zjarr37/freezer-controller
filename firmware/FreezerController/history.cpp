@@ -27,8 +27,11 @@ static const int16_t NO_T = INT16_MIN;
 static const uint32_t H_MAGIC = 0x46524836;  // "FRH6" phases file
 static const uint32_t C_MAGIC = 0x46524331;  // "FRC1" tier files
 
-struct SecPt { int16_t cab10, evap10; uint8_t amps20; uint8_t bits; };  // bits: comp,heat,test,door-open, st<<4
-struct Pt { int16_t cab10, cmin10, cmax10, evap10, emax10; uint8_t amps20, duty, doors, flags, ac50, ah50; };
+struct SecPt { int16_t cab10, evap10; uint8_t amps20; uint8_t bits; uint8_t v5c; };  // bits: comp,heat,test,door-open, st<<4
+struct Pt { int16_t cab10, cmin10, cmax10, evap10, emax10; uint8_t amps20, duty, doors, flags, ac50, ah50, v5a, v5m; };
+// v5c / v5a / v5m: 5 V rail (average / lowest) as (V - 3.00) x 100, 0 = no reading
+struct PtV1 { int16_t cab10, cmin10, cmax10, evap10, emax10; uint8_t amps20, duty, doors, flags, ac50, ah50; };  // before the 5 V fields
+static_assert(sizeof(Pt) == 18 && sizeof(PtV1) == 16 && sizeof(SecPt) == 8, "history point sizes");
 // flags: 1 defrost, 2 power out / no data, 4 baseline test, 8 door open
 // ac50 / ah50: average current while the compressor / heater relay was on, in 0.02 A
 
@@ -37,6 +40,8 @@ struct Acc {
   double cab = 0, evap = 0;
   uint32_t cabn = 0, evapn = 0, an = 0;
   double cmin = 1e9, cmax = -1e9, emax = -1e9, amps = -1, ac = 0, ah = 0;
+  double v5 = 0, v5min = 1e9;
+  uint32_t v5n = 0;
   uint32_t comp = 0, doors = 0;
   uint8_t flags = 0;
 };
@@ -71,6 +76,7 @@ static uint32_t saved_epoch = 0, saved_t[NT] = {0};
 
 static int16_t t10(double v) { return isnan(v) ? NO_T : (int16_t)lround(v * 10); }
 static uint8_t a20(double v) { if (v < 0 || isnan(v)) return 255; long x = lround(v * 20); return (uint8_t)(x > 254 ? 254 : x); }
+static uint8_t v5code(double v) { if (isnan(v)) return 0; long x = lround((v - 3.0) * 100); return (uint8_t)(x < 1 ? 1 : x > 255 ? 255 : x); }
 static uint8_t a50(double v) { if (v < 0 || isnan(v)) return 255; long x = lround(v * 50); return (uint8_t)(x > 254 ? 254 : x); }
 
 bool histBegin() {
@@ -83,8 +89,8 @@ bool histBegin() {
 
 // Opens a tier's two files. Called from histLoad, once sim mode is known.
 static void openTier(int i, bool sim) {
-  snprintf(nameOld[i], sizeof nameOld[i], "/%c%s_a.bin", sim ? 's' : 'h', T_TAG[i]);
-  snprintf(nameCur[i], sizeof nameCur[i], "/%c%s_b.bin", sim ? 's' : 'h', T_TAG[i]);
+  snprintf(nameOld[i], sizeof nameOld[i], "/%c%s2_a.bin", sim ? 's' : 'h', T_TAG[i]);
+  snprintf(nameCur[i], sizeof nameCur[i], "/%c%s2_b.bin", sim ? 's' : 'h', T_TAG[i]);
   {  // "old" is only opened while a query reads it; just get its size here
     File f = LittleFS.open(nameOld[i], "r");
     nOld[i] = f ? (int)(f.size() / sizeof(Pt)) : 0;
@@ -112,7 +118,7 @@ static Pt readPt(int i, int k) {
   if (rcTier == i && k >= rcStart && k < rcStart + rcN) return rc[k - rcStart];
   Pt c;
   memset(&c, 0, sizeof c);
-  c.cab10 = c.cmin10 = c.cmax10 = c.evap10 = c.emax10 = NO_T; c.amps20 = c.ac50 = c.ah50 = 255; c.flags = 2;
+  c.cab10 = c.cmin10 = c.cmax10 = c.evap10 = c.emax10 = NO_T; c.amps20 = c.ac50 = c.ah50 = 255; c.flags = 2; c.v5a = c.v5m = 0;
   if (!t_ok[i]) return c;
   bool old = k < nOld[i];
   if (old && !fOld[i]) {
@@ -178,6 +184,7 @@ static void accAdd(Acc& a, const Sample& s) {
     if (s.comp) a.ac += s.amps;
     if (s.heat) a.ah += s.amps;
   }
+  if (!isnan(s.v5)) { a.v5 += s.v5; a.v5n++; if (s.v5 < a.v5min) a.v5min = s.v5; }
   if (s.comp) a.comp++;
   a.doors += s.door_edges;
   a.flags |= (s.st == fc::ST_DEFROST ? 1 : 0) | (s.outage ? 2 : 0) | (s.test ? 4 : 0) | (s.door == 1 ? 8 : 0);
@@ -196,13 +203,15 @@ static Pt ptFrom(const Acc& a) {
   c.flags = a.flags;
   c.ac50 = a.an ? a50(a.ac / a.an) : 255;
   c.ah50 = a.an ? a50(a.ah / a.an) : 255;
+  c.v5a = a.v5n ? v5code(a.v5 / a.v5n) : 0;
+  c.v5m = a.v5n ? v5code(a.v5min) : 0;
   return c;
 }
 
 void histAdd(const Sample& s) {
   if (!sec) return;
   SecPt p;
-  p.cab10 = t10(s.cab); p.evap10 = t10(s.evap); p.amps20 = a20(s.amps);
+  p.cab10 = t10(s.cab); p.evap10 = t10(s.evap); p.amps20 = a20(s.amps); p.v5c = v5code(s.v5);
   p.bits = (s.comp ? 1 : 0) | (s.heat ? 2 : 0) | (s.test ? 4 : 0) | (s.door == 1 ? 8 : 0) | ((s.outage ? 9 : s.st) << 4);
   sec[sec_head] = p;
   sec_head = (sec_head + 1) % SEC_LEN;
@@ -271,13 +280,14 @@ int histDoors24h() {
 
 // One point in common form, whichever tier it came from.
 struct U {
-  double cab, cmin, cmax, evap, emax, amps, duty, ac, ah;
+  double cab, cmin, cmax, evap, emax, amps, duty, ac, ah, v5, v5min;
   int doors;
   uint8_t flags, st;
 };
 static double fromT(int16_t v) { return v == NO_T ? NAN : v / 10.0; }
 static double fromA(uint8_t v) { return v == 255 ? NAN : v / 20.0; }
 static double fromA50(uint8_t v) { return v == 255 ? NAN : v / 50.0; }
+static double fromV5(uint8_t v) { return v ? 3.0 + v / 100.0 : NAN; }
 
 enum TierId { T_SEC = 0, T_MIN, T_10M, T_HOUR, T_DAY };
 static const char* T_NAME[5] = {"sec", "min", "10m", "hour", "day"};
@@ -305,6 +315,7 @@ static U getPoint(const TierSnap& t, int i) {
     u.amps = a; u.duty = (p.bits & 1) ? 100 : 0;
     u.ac = isnan(a) ? NAN : ((p.bits & 1) ? a : 0);
     u.ah = isnan(a) ? NAN : ((p.bits & 2) ? a : 0);
+    u.v5 = u.v5min = fromV5(p.v5c);
     bool prevDoor = i > 0 && (sec[(slot - 1 + t.len) % t.len].bits & 8);
     u.doors = ((p.bits & 8) && !prevDoor && i > 0) ? 1 : 0;
     u.flags = ((p.bits & 4) ? 4 : 0) | ((p.bits & 8) ? 8 : 0) | (st == 9 ? 2 : 0) | (st == fc::ST_DEFROST ? 1 : 0);
@@ -314,6 +325,7 @@ static U getPoint(const TierSnap& t, int i) {
     u.cab = fromT(p.cab10); u.cmin = fromT(p.cmin10); u.cmax = fromT(p.cmax10);
     u.evap = fromT(p.evap10); u.emax = fromT(p.emax10);
     u.amps = fromA(p.amps20); u.duty = p.duty; u.ac = fromA50(p.ac50); u.ah = fromA50(p.ah50);
+    u.v5 = fromV5(p.v5a); u.v5min = fromV5(p.v5m);
     u.doors = p.doors; u.flags = p.flags;
     u.st = (p.flags & 2) ? 9 : (p.flags & 1) ? 3 : 1;
   }
@@ -322,8 +334,8 @@ static U getPoint(const TierSnap& t, int i) {
 
 // Merge points [i0, i1) into one.
 static U merge(const TierSnap& t, int i0, int i1) {
-  double sc = 0, se = 0, sd = 0, sac = 0, sah = 0, mn = 1e9, mx = -1e9, ex = -1e9, am = -1;
-  int nc = 0, ne = 0, nd = 0, na = 0, dr = 0;
+  double sc = 0, se = 0, sd = 0, sac = 0, sah = 0, mn = 1e9, mx = -1e9, ex = -1e9, am = -1, sv = 0, vmn = 1e9;
+  int nc = 0, ne = 0, nd = 0, na = 0, dr = 0, nv = 0;
   uint8_t fl = 0, st = 1;
   for (int i = i0; i < i1; i++) {
     U p = getPoint(t, i);
@@ -331,6 +343,7 @@ static U merge(const TierSnap& t, int i0, int i1) {
     if (!isnan(p.evap)) { se += p.evap; ne++; if (p.emax > ex) ex = p.emax; }
     if (!isnan(p.amps) && p.amps > am) am = p.amps;
     if (!isnan(p.ac)) { sac += p.ac; sah += isnan(p.ah) ? 0 : p.ah; na++; }
+    if (!isnan(p.v5)) { sv += p.v5; nv++; if (p.v5min < vmn) vmn = p.v5min; }
     sd += p.duty; nd++; dr += p.doors; fl |= p.flags; st = p.st;
   }
   U u;
@@ -338,6 +351,7 @@ static U merge(const TierSnap& t, int i0, int i1) {
   u.evap = ne ? se / ne : NAN; u.emax = ne ? ex : NAN;
   u.amps = am >= 0 ? am : NAN; u.duty = nd ? sd / nd : 0;
   u.ac = na ? sac / na : NAN; u.ah = na ? sah / na : NAN;
+  u.v5 = nv ? sv / nv : NAN; u.v5min = nv ? vmn : NAN;
   u.doors = dr; u.flags = fl; u.st = st;
   return u;
 }
@@ -383,12 +397,12 @@ void histQuery(double a, double b, int n, JsonOut& o) {
                     (unsigned long)(k * t.period), ago0, nb);
   o.write(hdr, hl);
   // One array per field. Each pass locks briefly per small batch, never while sending.
-  enum F { F_CAB, F_CMIN, F_CMAX, F_EVAP, F_EMAX, F_AMPS, F_DUTY, F_DOORS, F_FLAGS, F_ST, F_AC, F_AH, F_N };
-  static const char* NAMES[F_N] = {"cab", "cab_min", "cab_max", "evap", "evap_max", "amps", "duty", "doors", "flags", "st", "ac", "ah"};
-  static const int DECS[F_N] = {2, 1, 1, 2, 1, 2, 0, 0, 0, 0, 3, 3};
+  enum F { F_CAB, F_CMIN, F_CMAX, F_EVAP, F_EMAX, F_AMPS, F_DUTY, F_DOORS, F_FLAGS, F_ST, F_AC, F_AH, F_V5, F_V5MIN, F_N };
+  static const char* NAMES[F_N] = {"cab", "cab_min", "cab_max", "evap", "evap_max", "amps", "duty", "doors", "flags", "st", "ac", "ah", "v5", "v5_min"};
+  static const int DECS[F_N] = {2, 1, 1, 2, 1, 2, 0, 0, 0, 0, 3, 3, 2, 2};
   for (int f = 0; f < F_N; f++) {
     o.str(",\""); o.str(NAMES[f]); o.str("\":");
-    if (!mm && (f == F_CMIN || f == F_CMAX || f == F_EMAX)) { o.str("null"); continue; }
+    if (!mm && (f == F_CMIN || f == F_CMAX || f == F_EMAX || f == F_V5MIN)) { o.str("null"); continue; }
     o.str("[");
     for (int j = 0; j < nb; j += 25) {
       U batch[25];
@@ -410,7 +424,8 @@ void histQuery(double a, double b, int n, JsonOut& o) {
         const U& u = batch[b2];
         double v = f == F_CAB ? u.cab : f == F_CMIN ? u.cmin : f == F_CMAX ? u.cmax : f == F_EVAP ? u.evap
                  : f == F_EMAX ? u.emax : f == F_AMPS ? u.amps : f == F_DUTY ? u.duty : f == F_DOORS ? u.doors
-                 : f == F_FLAGS ? u.flags : f == F_ST ? u.st : f == F_AC ? u.ac : u.ah;
+                 : f == F_FLAGS ? u.flags : f == F_ST ? u.st : f == F_AC ? u.ac : f == F_AH ? u.ah
+                 : f == F_V5 ? u.v5 : u.v5min;
         o.num(v, DECS[f]);
       }
     }
@@ -431,7 +446,38 @@ void histSave() {  // loop task
   savePhases();
 }
 
+// Converts a tier file from before the 5 V fields (16-byte points) to the
+// current format, so the history survives the update. Runs once, at boot.
+static void migrateV1(const char* from, const char* to) {
+  if (!LittleFS.exists(from)) return;
+  File in = LittleFS.open(from, "r");
+  File out = in && !LittleFS.exists(to) ? LittleFS.open(to, "w") : File();
+  if (in && out) {
+    PtV1 a[32];
+    Pt b[32];
+    int n;
+    while ((n = (int)(in.read((uint8_t*)a, sizeof a) / sizeof(PtV1))) > 0) {
+      for (int k = 0; k < n; k++) {
+        memcpy(&b[k], &a[k], sizeof(PtV1));  // same layout up to ah50
+        b[k].v5a = b[k].v5m = 0;
+      }
+      out.write((const uint8_t*)b, n * sizeof(Pt));
+    }
+  }
+  if (out) out.close();
+  if (in) in.close();
+  LittleFS.remove(from);
+}
+
 void histLoad() {
+  for (int i = 0; i < NT; i++)
+    for (char m : {'h', 's'})
+      for (char ab : {'a', 'b'}) {
+        char f[20], t[20];
+        snprintf(f, sizeof f, "/%c%s_%c.bin", m, T_TAG[i], ab);
+        snprintf(t, sizeof t, "/%c%s2_%c.bin", m, T_TAG[i], ab);
+        migrateV1(f, t);
+      }
   // older formats
   static const char* OLD[] = {"/hist3.bin", "/hist4.bin", "/hist5.bin", "/hmin.bin", "/h10m.bin", "/hhour.bin", "/hday.bin",
                               "/smin.bin", "/s10m.bin", "/shour.bin", "/sday.bin"};
