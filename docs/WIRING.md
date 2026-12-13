@@ -58,7 +58,7 @@ Then:
 | TFT VCC / GND | 3V3 / GND |
 | TFT SCL / SDA | GPIO **18** / GPIO **23** (it's SPI despite the labels) |
 | TFT RES / DC / CS / BLK | GPIO **4** / **17** / **5** / **21** |
-| Push button (optional) | GPIO **13** to GND (wakes the screen; hold 5 s to leave safe mode) |
+| Push button (optional) | GPIO **13** to GND. Tap: details on screen for 10 s. Hold 5 s: opens the setup WiFi, or leaves safe mode. The board's BOOT button does the same |
 | 49E hall sensor (door, optional) | Pin 1 → **3V3**, pin 2 → GND, pin 3 (out) → GPIO **33**, plus 0.1 µF from GPIO 33 to GND |
 | 5 V rail monitor (optional) | 5 V → **10 kΩ** → GPIO **36**; GPIO 36 → **10 kΩ** → GND |
 
@@ -71,6 +71,8 @@ Then:
 **5 V monitor**: two equal resistors halve the rail so GPIO 36 sees about 2.5 V. Take the 5 V from the door box end of the ribbon, so it also catches voltage drop along the ribbon. Tick *5 V rail monitor* in settings. It alerts below 4.6 V by default, and the reading goes into the crash black box.
 
 **Never** put 5 V on the 3V3 pin or on any GPIO.
+
+**USB and the 5 V supply together**: the ESP32 DevKit's VIN is fed from both the ribbon (HLK-5M05) and USB. Most DevKits have a diode between USB 5 V and VIN, so plugging USB in while the HLK is powered is fine; check yours has one (a small diode near the USB socket / VIN) before doing it. With the freezer unplugged, USB alone powers everything on the low-voltage side, relays included.
 
 ## Mating connectors (to keep the stock board as a plug-in backup)
 
