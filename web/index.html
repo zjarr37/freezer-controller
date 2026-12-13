@@ -178,7 +178,7 @@ nav.tabs button[hidden]{display:none}
   <div class="card">
     <div class="cardh"><span id="winLabel">Last 24 hours</span><span class="muted small" id="tierNote"></span></div>
     <div class="fig ov" id="histO"><svg></svg></div>
-    <p class="muted small" style="margin:6px 0 0">Pinch or scroll on a chart to zoom, drag to move, or drag the box above. Double-tap a chart for the last 24 hours.</p>
+    <p class="muted small" style="margin:6px 0 0">Pinch or scroll on a chart to zoom, drag to move, or drag the box above. Tap a chart to read the time and values there (tap the line again to clear). Double-tap for the last 24 hours.</p>
   </div>
   <div class="card">
     <div class="cardh">Temperatures</div>
@@ -571,8 +571,34 @@ function chart(el, d, o) {
     g += `<rect x="${padL}" y="${padT}" width="${Math.max(0, l - padL)}" height="${ih}" fill="var(--bg)" opacity=".6"/><rect x="${r}" y="${padT}" width="${Math.max(0, padL + iw - r)}" height="${ih}" fill="var(--bg)" opacity=".6"/>`;
     g += `<rect x="${l}" y="${padT}" width="${r - l}" height="${ih}" fill="none" stroke="var(--acc)" stroke-width="2" rx="3"/><rect x="${l - 3}" y="${padT + ih / 2 - 9}" width="6" height="18" rx="2" fill="var(--acc)"/><rect x="${r - 3}" y="${padT + ih / 2 - 9}" width="6" height="18" rx="2" fill="var(--acc)"/>`;
   }
+  if (win && !o.box && CURSOR_T != null && n) g += cursorSvg(d, o, series, { xs, ys, agoOf, padL, padT, iw, ih, W, win, n });
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML = g;
+}
+function cursorSvg(d, o, series, c) {
+  const ago = (histNow() - CURSOR_T) / 1000;
+  if (ago > c.win.a || ago < c.win.b) return '';
+  let i = Math.round((c.agoOf(0) - ago) / d.step);
+  i = Math.max(0, Math.min(c.n - 1, i));
+  if (Math.abs(c.agoOf(i) - ago) > d.step) return '';
+  const x = c.xs(i);
+  let g = `<line x1="${x}" x2="${x}" y1="${c.padT}" y2="${c.padT + c.ih}" stroke="var(--ink)" stroke-width="1.2" stroke-dasharray="3 3"/>`;
+  const t = new Date(histNow() - c.agoOf(i) * 1000), span = c.win.a - c.win.b;
+  const when = (span > 2 * 86400 ? t.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' : '') +
+    t.toLocaleTimeString([], d.step < 60 ? { hour: 'numeric', minute: '2-digit', second: '2-digit' } : { hour: 'numeric', minute: '2-digit' });
+  const lines = [when];
+  const u = o.cur || {};
+  for (const sr of series.slice().reverse()) {  // main series first
+    const v = sr.v[i];
+    if (v == null) continue;
+    g += `<circle cx="${x}" cy="${c.ys(v)}" r="3.5" fill="${sr.c}" stroke="var(--card)" stroke-width="1.5"/>`;
+    lines.push((sr.label ? sr.label + ' ' : '') + v.toFixed(u.dec == null ? 1 : u.dec) + (u.unit || ''));
+  }
+  const tw = Math.max(...lines.map((l) => l.length)) * 6.6 + 14, th = lines.length * 15 + 8;
+  const bx = x + 8 + tw > c.padL + c.iw ? x - 8 - tw : x + 8, by = c.padT + 4;
+  g += `<rect x="${bx}" y="${by}" width="${tw}" height="${th}" rx="6" fill="var(--card)" stroke="var(--line)" opacity=".95"/>`;
+  lines.forEach((l, k) => { g += `<text x="${bx + 7}" y="${by + 16 + k * 15}" font-size="12" fill="${k ? 'var(--ink)' : 'var(--muted)'}" font-weight="${k ? 600 : 400}">${esc(l)}</text>`; });
+  return g;
 }
 function niceStep(x) { const e = Math.pow(10, Math.floor(Math.log10(x))), f = x / e; return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * e; }
 
@@ -654,19 +680,19 @@ function drawHist() {
   if (!histData || !S) return;
   const win = { a: VIEW.a, b: VIEW.b }, coarse = histData.step > 60;
   $('tierNote').textContent = (TIER_NOTE[histData.tier] || '') + (histData.step > ({ sec: 1, min: 60, '10m': 600, hour: 3600, day: 86400 }[histData.tier] || 0) ? ', merged to ' + stepTxt(histData.step) : '');
-  chart($('histT'), histData, { win, series: [{ k: 'evap', c: '#d1495b', w: 1.4 }, { k: 'cab', c: 'var(--acc)', w: 2.2 }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], band: histData.cab_min ? ['cab_min', 'cab_max'] : null, coarse, doors: true });
+  chart($('histT'), histData, { win, cur: { unit: '°', dec: 1 }, series: [{ k: 'evap', c: '#d1495b', w: 1.4, label: 'Evap' }, { k: 'cab', c: 'var(--acc)', w: 2.2, label: 'Cabinet' }], zone: [S.sp - S.diff / 2, S.sp + S.diff / 2], band: histData.cab_min ? ['cab_min', 'cab_max'] : null, coarse, doors: true });
   const dv = histData.duty.filter((v) => v != null);
   $('dutyNote').textContent = dv.length ? 'avg ' + Math.round(dv.reduce((a, b) => a + b, 0) / dv.length) + '%' : '';
-  chart($('histD'), histData, { win, series: [{ k: 'duty', c: 'var(--cool)', w: 1.8 }], min: 0, max: 100, minSpan: 10, coarse: true, unit: '%' });
-  chart($('histA'), histData, { win, series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, coarse });
+  chart($('histD'), histData, { win, cur: { unit: '%', dec: 0 }, series: [{ k: 'duty', c: 'var(--cool)', w: 1.8 }], min: 0, max: 100, minSpan: 10, coarse: true, unit: '%' });
+  chart($('histA'), histData, { win, cur: { unit: ' A', dec: 2 }, series: [{ k: 'amps', c: 'var(--ink)', w: 1.4 }], min: 0, minSpan: 1, coarse });
   const vv = (histData.v5 || []).filter((v) => v != null);
   $('histVCard').hidden = !vv.length;
   if (vv.length) {
     const lo = Math.min(...(histData.v5_min || histData.v5).filter((v) => v != null));
     $('v5Note').textContent = 'avg ' + (vv.reduce((a, b) => a + b, 0) / vv.length).toFixed(2) + ' V, low ' + lo.toFixed(2) + ' V';
-    const ser = [{ k: 'v5', c: 'var(--ink)', w: 1.4 }];
-    if (histData.v5_min) ser.unshift({ k: 'v5_min', c: '#d1495b', w: 1 });
-    chart($('histV'), histData, { win, series: ser, minSpan: 0.2, coarse });
+    const ser = [{ k: 'v5', c: 'var(--ink)', w: 1.4, label: histData.v5_min ? 'Avg' : '' }];
+    if (histData.v5_min) ser.unshift({ k: 'v5_min', c: '#d1495b', w: 1, label: 'Low' });
+    chart($('histV'), histData, { win, cur: { unit: ' V', dec: 2 }, series: ser, minSpan: 0.2, coarse });
   }
   drawEnergy();
   const b = S.bl;
@@ -702,6 +728,16 @@ function drawEnergy() {
 }
 
 // ---- gestures: pinch / drag / wheel / double-tap on the history charts
+// Tap/click a history chart: a line at that moment on every chart, with the
+// time and values. Tap the line again to remove it.
+let CURSOR_T = null;  // epoch ms of the marked moment
+function setCursor(el, clientX) {
+  const ago = VIEW.a - plotFrac(el, clientX) * (VIEW.a - VIEW.b);
+  const t = histNow() - ago * 1000;
+  const r = el.getBoundingClientRect(), pxPerMs = (r.width - 42) / ((VIEW.a - VIEW.b) * 1000);
+  CURSOR_T = CURSOR_T != null && Math.abs(CURSOR_T - t) * pxPerMs < 12 ? null : t;
+  drawHist();
+}
 function plotFrac(el, x) { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(1, (x - r.left - 34) / Math.max(1, r.width - 42))); }
 function attachZoom(el) {
   const pts = new Map();
@@ -733,10 +769,11 @@ function attachZoom(el) {
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
     if (pts.size) begin();
-    else if (!moved && e.pointerType !== 'mouse') {
+    else if (!moved) {
       const now = Date.now();
-      if (now - lastTap < 320) setView(86400, 0);
+      if (e.pointerType !== 'mouse' && now - lastTap < 320) { setView(86400, 0); lastTap = now; return; }
       lastTap = now;
+      setCursor(el, e.clientX);
     }
   };
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
@@ -747,7 +784,7 @@ function attachZoom(el) {
     setView(g + (VIEW.a - g) * k, g - (g - VIEW.b) * k);
   }, { passive: false });
 }
-['histT', 'histD', 'histA'].forEach((id) => attachZoom($(id)));
+['histT', 'histD', 'histA', 'histV'].forEach((id) => attachZoom($(id)));
 // Overview strip: drag the box, or its edges to stretch it.
 (function () {
   const el = $('histO');
