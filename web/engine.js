@@ -428,6 +428,11 @@
       if (this.state_ !== ST.DEFROST) { this.refusal = 'not defrosting'; return false; }
       this.end_defrost = true; return true;
     }
+    compRestLeft() {
+      if (this.comp_) return 0;
+      const off = idiv(this.now - this.comp_off_since, 1000);
+      return off >= this.s.min_off_s ? 0 : this.s.min_off_s - off;
+    }
     cmdTest(comp, heater, seconds) {
       if (comp && heater) { this.refusal = 'one relay at a time'; return false; }
       if (!comp && !heater) { this.refusal = 'nothing selected'; return false; }

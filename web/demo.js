@@ -346,13 +346,22 @@
     return settings();
   }
 
+  let demoConfirm = 0;  // two-press compressor test window
   function cmd(c, a = {}) {
     const ctl = sim.c, m = sim.m;
     const res = (ok, msg) => ({ ok, msg });
     switch (c) {
       case 'defrost': return ctl.cmdDefrost() ? (sim.log('info', 'Manual defrost requested'), res(true, 'Defrost starting')) : res(false, ctl.refusal);
       case 'end_defrost': return ctl.cmdEndDefrost() ? res(true, 'Ending defrost') : res(false, ctl.refusal);
-      case 'test_comp': return ctl.cmdTest(true, false, a.s || 10) ? res(true, 'Compressor relay on') : res(false, ctl.refusal);
+      case 'test_comp': {  // same two-press rule as the firmware
+        const left = ctl.compRestLeft();
+        if (left && !(demoConfirm && Date.now() < demoConfirm)) {
+          demoConfirm = Date.now() + 10000;
+          return res(false, `Compressor still needs ${left} s of rest. Press again within 10 s to start it anyway`);
+        }
+        demoConfirm = 0;
+        return ctl.cmdTest(true, false, a.s || 10) ? res(true, left ? 'Compressor relay on (rest skipped)' : 'Compressor relay on') : res(false, ctl.refusal);
+      }
       case 'test_heat': return ctl.cmdTest(false, true, a.s || 10) ? res(true, 'Heater relay on') : res(false, ctl.refusal);
       case 'end_test': ctl.cmdEndTest(); return res(true, 'Test ended');
       case 'bltest_start': {

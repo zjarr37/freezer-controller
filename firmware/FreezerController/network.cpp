@@ -500,7 +500,20 @@ static void handleCmd() {
     uint32_t secs = (uint32_t)num("s", 10);
     if (c == "defrost") { ok = ctl.cmdDefrost(); msg = ok ? "Defrost starting" : ctl.lastRefusal(); }
     else if (c == "end_defrost") { ok = ctl.cmdEndDefrost(); msg = ok ? "Ending defrost" : ctl.lastRefusal(); }
-    else if (c == "test_comp") { ok = ctl.cmdTest(true, false, secs); msg = ok ? "Compressor relay on" : ctl.lastRefusal(); }
+    else if (c == "test_comp") {
+      // Not rested yet: the first press warns, a second press within 10 s runs it anyway.
+      static uint32_t confirmUntil = 0;
+      uint32_t left = ctl.compRestLeft();
+      if (left && (confirmUntil == 0 || (int32_t)(millis() - confirmUntil) > 0)) {
+        ok = false;
+        msg = "Compressor still needs " + String(left) + " s of rest. Press again within 10 s to start it anyway";
+        confirmUntil = millis() + 10000;
+      } else {
+        confirmUntil = 0;
+        ok = ctl.cmdTest(true, false, secs);
+        msg = ok ? (left ? "Compressor relay on (rest skipped)" : "Compressor relay on") : ctl.lastRefusal();
+      }
+    }
     else if (c == "test_heat") { ok = ctl.cmdTest(false, true, secs); msg = ok ? "Heater relay on" : ctl.lastRefusal(); }
     else { ctl.cmdEndTest(); msg = "Test ended"; }
   } else if (c == "bltest_start" || c == "bltest_stop" || c == "bltest_clear") {

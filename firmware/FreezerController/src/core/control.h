@@ -202,6 +202,12 @@ class Controller {
   double hoursToDefrost() const;
   uint32_t stallCount() const { return stalls_; }
   const char* lastRefusal() const { return refusal_; }
+  // Seconds of compressor rest still owed (0 = rested, or it's running).
+  uint32_t compRestLeft() const {
+    if (comp_) return 0;
+    uint64_t off = (now_ - comp_off_since_) / 1000;
+    return off >= s.min_off_s ? 0 : (uint32_t)(s.min_off_s - off);
+  }
 
  private:
   void enter(State s);
