@@ -60,7 +60,7 @@ Then:
 | TFT RES / DC / CS / BLK | GPIO **4** / **17** / **5** / **21** |
 | Push button (optional) | GPIO **13** to GND. Tap: details on screen for 10 s. Hold 5 s: opens the setup WiFi, or leaves safe mode. The board's BOOT button does the same |
 | 49E hall sensor (door, optional) | Pin 1 → **3V3**, pin 2 → GND, pin 3 (out) → GPIO **33**, plus 0.1 µF from GPIO 33 to GND |
-| 5 V rail monitor (optional) | 5 V → **10 kΩ** → GPIO **36**; GPIO 36 → **10 kΩ** → GND |
+| 5 V rail monitor (optional) | 5 V → **10 kΩ** → GPIO **36**; GPIO 36 → **10 kΩ** → GND. On the DevKit GPIO 36 is labelled **VP** (or SVP), next to EN |
 
 **Divider resistor**: 22 kΩ centers the readings on freezer temperatures. 10 kΩ works too, just set *Settings → Advanced → Thermistor divider resistor* to 10000.
 
