@@ -293,19 +293,41 @@ void hwStartSampler() {
   xTaskCreatePinnedToCore(samplerTask, "sampler", 4096, nullptr, 2, nullptr, 0);
 }
 
-static double readTherm(int pin, const fc::ThermCal& c, double& r_out) {
+// Spike filter: median of the last 5 one-second readings. Brief blips (WiFi
+// transmit bursts sagging the 3.3 V rail, noise on the ribbon) are dropped
+// instead of averaged in; a real change shows up ~2 s later.
+struct Median5 {
+  double v[5];
+  int n = 0, i = 0;
+  double add(double x) {
+    v[i] = x; i = (i + 1) % 5;
+    if (n < 5) n++;
+    double t[5];
+    for (int k = 0; k < n; k++) t[k] = v[k];
+    for (int a = 1; a < n; a++) {  // tiny insertion sort
+      double y = t[a]; int b = a - 1;
+      while (b >= 0 && t[b] > y) { t[b + 1] = t[b]; b--; }
+      t[b + 1] = y;
+    }
+    return t[n / 2];
+  }
+  void reset() { n = 0; i = 0; }
+};
+static Median5 medCab, medEvap;
+
+static double readTherm(int pin, const fc::ThermCal& c, double& r_out, Median5& med) {
   double mv = readMv(pin);
   r_out = NAN;
-  if (isnan(mv) || mv > THERM_OPEN_MV || mv < THERM_SHORT_MV) return NAN;  // disconnected / shorted
-  double r = fc::thermResistance(mv, VREF_MV, net.div_r);
+  if (isnan(mv) || mv > THERM_OPEN_MV || mv < THERM_SHORT_MV) { med.reset(); return NAN; }  // disconnected / shorted: report now
+  double r = med.add(fc::thermResistance(mv, VREF_MV, net.div_r));
   r_out = r;
   return fc::thermTempF(r, c);
 }
 
 void hwRead(fc::Inputs& in) {
   double rc, re, hm = NAN;
-  in.cab_f = readTherm(PIN_THERM_CAB, cal.cab, rc);
-  in.evap_f = readTherm(PIN_THERM_EVAP, cal.evap, re);
+  in.cab_f = readTherm(PIN_THERM_CAB, cal.cab, rc, medCab);
+  in.evap_f = readTherm(PIN_THERM_EVAP, cal.evap, re, medEvap);
   // A sensor that's turned off in settings shows as "--" everywhere (screen,
   // app, history) instead of whatever its pin floats to. Resistance is still
   // kept so it can be calibrated before it's turned on.
