@@ -431,9 +431,7 @@
     cmdTest(comp, heater, seconds) {
       if (comp && heater) { this.refusal = 'one relay at a time'; return false; }
       if (!comp && !heater) { this.refusal = 'nothing selected'; return false; }
-      if (comp && !this.comp_ && idiv(this.now - this.comp_off_since, 1000) < this.s.min_off_s) {
-        this.refusal = 'compressor is resting (min off time)'; return false;
-      }
+      // no rest-time check: a manual test is deliberate (matches control.cpp)
       if (seconds < 1) seconds = 1; if (seconds > 120) seconds = 120; if (heater && seconds > 60) seconds = 60;
       this.test_comp = comp; this.test_heat = heater; this.test_end = this.now + seconds * 1000;
       this.count_next_off = false; this.force_defrost = this.end_defrost = false;

@@ -512,10 +512,8 @@ bool Controller::cmdEndDefrost() {
 bool Controller::cmdTest(bool comp, bool heater, uint32_t seconds) {
   if (comp && heater) { refusal_ = "one relay at a time"; return false; }
   if (!comp && !heater) { refusal_ = "nothing selected"; return false; }
-  if (comp && !comp_ && (now_ - comp_off_since_) / 1000 < s.min_off_s) {
-    refusal_ = "compressor is resting (min off time)";
-    return false;
-  }
+  // No rest-time check here: a manual test is deliberate (owner's call). The
+  // normal controller still waits min_off_s after the test switches it off.
   if (seconds < 1) seconds = 1;
   if (seconds > 120) seconds = 120;
   if (heater && seconds > 60) seconds = 60;
