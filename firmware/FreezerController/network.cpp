@@ -343,6 +343,12 @@ static void handleState() {
   static const char* SRC[] = {"cab", "backup", "baseline"};
   jstr(s, "src", SRC[ctl.source()]);
   jnum(s, "cab", live.cab); jnum(s, "evap", live.evap);
+  {  // compressor waits: after-power-up delay and rest after a run
+    uint32_t su = ctl.startupLeft(), rest = ctl.compRestLeft();
+    jnum(s, "wait_s", su > rest ? su : rest, 0);
+    jstr(s, "wait_why", su >= rest ? (su ? "startup" : "") : "rest");
+    jnum(s, "rest_s", rest, 0);
+  }
   jnum(s, "bak", ctl.s.backup_sensor ? live.bak : NAN);
   jnum(s, "amps", ctl.s.current_sensor ? live.amps : NAN, 2);
   jnum(s, "door", ctl.s.door_sensor ? (double)live.door : NAN, 0);
@@ -495,7 +501,24 @@ static void handleCmd() {
   String msg = "Done";
   bool ok = true;
   auto num = [&](const char* k, double def) { String v; return jget(body, k, v) ? v.toDouble() : def; };
-  if (c == "defrost" || c == "end_defrost" || c == "test_comp" || c == "test_heat" || c == "end_test") {
+  if (c == "skip_wait") {
+    // Ends the startup delay and compressor rest. Second press within 10 s confirms.
+    static uint32_t confirmUntil = 0;
+    Lock l;
+    uint32_t su = ctl.startupLeft(), rest = ctl.compRestLeft();
+    if (!su && !rest) { ok = false; msg = "Nothing to skip"; confirmUntil = 0; }
+    else if (confirmUntil == 0 || (int32_t)(millis() - confirmUntil) > 0) {
+      ok = false;
+      msg = String("This skips ") + (su ? "the startup delay" : "") + (su && rest ? " and " : "") + (rest ? "the compressor rest" : "") +
+            ". Press again within 10 s to confirm";
+      confirmUntil = millis() + 10000;
+    } else {
+      confirmUntil = 0;
+      ctl.cmdSkipWait();
+      addEvent(EV_INFO, "Wait skipped from the app");
+      msg = "Skipped. The compressor can start whenever it's needed";
+    }
+  } else if (c == "defrost" || c == "end_defrost" || c == "test_comp" || c == "test_heat" || c == "end_test") {
     Lock l;
     uint32_t secs = (uint32_t)num("s", 10);
     if (c == "defrost") { ok = ctl.cmdDefrost(); msg = ok ? "Defrost starting" : ctl.lastRefusal(); }

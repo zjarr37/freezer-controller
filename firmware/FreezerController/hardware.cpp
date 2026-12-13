@@ -306,6 +306,11 @@ void hwRead(fc::Inputs& in) {
   double rc, re, hm = NAN;
   in.cab_f = readTherm(PIN_THERM_CAB, cal.cab, rc);
   in.evap_f = readTherm(PIN_THERM_EVAP, cal.evap, re);
+  // A sensor that's turned off in settings shows as "--" everywhere (screen,
+  // app, history) instead of whatever its pin floats to. Resistance is still
+  // kept so it can be calibrated before it's turned on.
+  if (!ctl.s.cab_sensor) in.cab_f = NAN;
+  if (!ctl.s.evap_sensor) in.evap_f = NAN;
   in.amps = ampsSec;
   in.v5 = v5Sec;
   in.door = -1;

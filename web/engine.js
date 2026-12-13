@@ -74,7 +74,7 @@
       this.warm_s = 0; this.evap_hot_s = 0; this.cold_idle_s = 0;
       this.heat_stuck_t = false; this.comp_stuck_t = false;
       this.run_start_t = NaN; this.run_mark = false; this.nc_checked = false;
-      this.test_comp = false; this.test_heat = false; this.test_end = 0; this.refusal = '';
+      this.test_comp = false; this.test_heat = false; this.test_end = 0; this.refusal = ''; this.skip_rest = false;
     }
     begin(now_ms, restore) {
       const s = this.s; this._reset(); this.s = s;
@@ -354,7 +354,7 @@
           break;
         case ST.IDLE: {
           if (this.force_defrost || this.defrostDue()) { this.count_next_off = false; this.enter(ST.DEFROST); break; }
-          const off = (this.now - this.comp_off_since) / 1000.0;
+          const off = this.skip_rest ? 1e9 : (this.now - this.comp_off_since) / 1000.0;
           const want = (this.src !== SRC.BASELINE) ? this.demand : (off >= fb_off || this.idle_door_s >= 60);
           if (want && off >= s.min_off_s) this.enter(ST.COOL);
           break;
@@ -409,9 +409,9 @@
       if (o.comp && o.heater) o.heater = false;
       if (o.comp && !this.comp_) {
         if (this.count_next_off && this.state_ === ST.COOL) this.recordOffTime((this.now - this.comp_off_since) / 1000.0);
-        this.count_next_off = false; this.comp_on_since = this.now;
+        this.count_next_off = false; this.comp_on_since = this.now; this.skip_rest = false;
       }
-      if (!o.comp && this.comp_) this.comp_off_since = this.now;
+      if (!o.comp && this.comp_) { this.comp_off_since = this.now; this.skip_rest = false; }
       if (o.heater && !this.heat_) this.heat_on_since = this.now;
       if (!o.heater && this.heat_) this.heat_off_since = this.now;
       this.comp_ = o.comp; this.heat_ = o.heater; this.out_ = o;
@@ -428,8 +428,14 @@
       if (this.state_ !== ST.DEFROST) { this.refusal = 'not defrosting'; return false; }
       this.end_defrost = true; return true;
     }
+    startupLeft() {
+      if (this.state_ !== ST.STARTUP) return 0;
+      const ss = this.stateSeconds();
+      return ss >= this.s.startup_delay_s ? 0 : this.s.startup_delay_s - ss;
+    }
+    cmdSkipWait() { this.skip_rest = true; if (this.state_ === ST.STARTUP) this.enter(ST.IDLE); }
     compRestLeft() {
-      if (this.comp_) return 0;
+      if (this.comp_ || this.skip_rest) return 0;
       const off = idiv(this.now - this.comp_off_since, 1000);
       return off >= this.s.min_off_s ? 0 : this.s.min_off_s - off;
     }

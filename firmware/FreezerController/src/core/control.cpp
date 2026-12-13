@@ -404,7 +404,7 @@ Outputs Controller::step(const Inputs& in) {
 
     case ST_IDLE: {
       if (force_defrost_ || defrostDue()) { count_next_off_ = false; enter(ST_DEFROST); break; }
-      double off = (now_ - comp_off_since_) / 1000.0;
+      double off = skip_rest_ ? 1e9 : (now_ - comp_off_since_) / 1000.0;  // skipped: treat as fully rested
       // On the baseline pattern, a long door opening cuts the rest short.
       bool want = (src_ != SRC_BASELINE) ? demand_ : (off >= fb_off || idle_door_s_ >= 60);
       if (want && off >= s.min_off_s) enter(ST_COOL);
@@ -485,8 +485,9 @@ Outputs Controller::step(const Inputs& in) {
     if (count_next_off_ && state_ == ST_COOL) recordOffTime((now_ - comp_off_since_) / 1000.0);
     count_next_off_ = false;
     comp_on_since_ = now_;
+    skip_rest_ = false;
   }
-  if (!o.comp && comp_) comp_off_since_ = now_;
+  if (!o.comp && comp_) { comp_off_since_ = now_; skip_rest_ = false; }
   if (o.heater && !heat_) heat_on_since_ = now_;
   if (!o.heater && heat_) heat_off_since_ = now_;
   comp_ = o.comp;
@@ -524,6 +525,11 @@ bool Controller::cmdTest(bool comp, bool heater, uint32_t seconds) {
   force_defrost_ = end_defrost_ = false;
   enter(ST_TEST);
   return true;
+}
+
+void Controller::cmdSkipWait() {
+  skip_rest_ = true;
+  if (state_ == ST_STARTUP) enter(ST_IDLE);
 }
 
 void Controller::cmdEndTest() {

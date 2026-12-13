@@ -179,6 +179,15 @@ class Controller {
   bool cmdEndDefrost();          // cut a defrost short
   bool cmdTest(bool comp, bool heater, uint32_t seconds);  // bench test
   void cmdEndTest();
+  // Seconds left of the after-power-up delay (0 once past it).
+  uint32_t startupLeft() const {
+    if (state_ != ST_STARTUP) return 0;
+    uint32_t ss = stateSeconds();
+    return ss >= s.startup_delay_s ? 0 : s.startup_delay_s - ss;
+  }
+  // Owner's "I know it's safe": ends the startup delay and the compressor rest
+  // now. Normal rules apply again from the compressor's next stop.
+  void cmdSkipWait();
   bool cmdBaselineTest(bool on);  // start/stop the baseline test
   void restoreBaseline(const Baseline& b) { p_.bl = b; }  // from a settings backup
   bool defrostWaiting() const { return due_wait_s_ > 0; }  // due, letting the run finish
@@ -204,7 +213,7 @@ class Controller {
   const char* lastRefusal() const { return refusal_; }
   // Seconds of compressor rest still owed (0 = rested, or it's running).
   uint32_t compRestLeft() const {
-    if (comp_) return 0;
+    if (comp_ || skip_rest_) return 0;
     uint64_t off = (now_ - comp_off_since_) / 1000;
     return off >= s.min_off_s ? 0 : (uint32_t)(s.min_off_s - off);
   }
@@ -264,6 +273,7 @@ class Controller {
   bool heat_stuck_i_ = false, comp_stuck_i_ = false;
   uint32_t stalls_ = 0;
   bool stalled_ = false;
+  bool skip_rest_ = false;  // set by cmdSkipWait, cleared when the compressor next starts or stops
 
   // Temperature alarms
   double warm_s_ = 0, evap_hot_s_ = 0, cold_idle_s_ = 0;

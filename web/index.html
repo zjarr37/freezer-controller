@@ -119,6 +119,8 @@ nav.tabs button[hidden]{display:none}
 .bbcard{border-color:#d6454566}
 .bbcard .cardh{color:var(--bad)}
 @media(max-width:420px){.simgrid{grid-template-columns:1fr}.f{grid-template-columns:minmax(0,1fr) 112px}}
+.waitrow{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0 0;padding:8px 10px 8px 12px;border-radius:12px;background:var(--soft);border:1px solid var(--line);font-size:14px}
+.waitrow button{flex:none;padding:6px 12px;font-size:14px}
 @media(prefers-reduced-motion:reduce){.band .mark{transition:none}}
 </style>
 </head>
@@ -135,6 +137,7 @@ nav.tabs button[hidden]{display:none}
     <div class="hero-top"><span class="chip" id="stChip"><i></i><span>Connecting</span></span><span class="muted small num" id="stTime"></span></div>
     <div class="bigrow"><div class="big" id="bigT">--</div><div class="unit">°F</div></div>
     <div class="muted small" id="srcNote">&nbsp;</div>
+    <div class="waitrow" id="waitRow" hidden><span id="waitTxt"></span><button type="button" data-c="skip_wait">Skip wait</button></div>
     <div class="band" id="band"><div class="track"></div><div class="zone" id="bZone"></div><div class="tick" id="bWarm"></div><div class="mark" id="bMark"></div></div>
     <div class="stats">
       <div>Evap<b id="sEvap">--</b></div>
@@ -293,6 +296,7 @@ const ALERT_TEXT = {
 let S = null, view = 'live', lastHist = 0, lastSpark = 0, lastEv = 0, settingsCache = null, dirty = {};
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
+function mmss(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 function dur(s) { if (s == null) return ''; s = Math.max(0, s | 0); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); if (m < 60) return m + ' min'; const h = Math.floor(m / 60); return h + ' h ' + String(m % 60).padStart(2, '0') + ' m'; }
 function fmtT(v) { return v == null ? '--' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(1); }
 function clock(ms) { const d = new Date(ms); return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
@@ -330,6 +334,12 @@ function renderLive() {
   for (const [v, txt] of [[s.sp, 'target'], [s.warm, 'alarm ' + Math.round(s.warm) + '°']]) {
     const l = document.createElement('div'); l.className = 'lab'; l.style.left = pos(v) + '%'; l.textContent = txt; $('band').appendChild(l);
   }
+  // compressor waiting: startup delay or rest after a run
+  const w = s.wait_s || 0;
+  $('waitRow').hidden = !w;
+  if (w) $('waitTxt').textContent = (s.wait_why === 'startup' ? 'Just powered up' : 'Compressor resting') + ' · can start in ' + mmss(w);
+  const tw = $('testWait');
+  if (tw) tw.textContent = s.rest_s ? `Compressor rest: ${mmss(s.rest_s)} left (testing now needs a second press).` : 'Compressor is rested.';
   $('sEvap').textContent = s.evap == null ? '--' : fmtT(s.evap) + '°';
   $('sAmps').textContent = s.amps == null ? '--' : s.amps.toFixed(2) + ' A';
   const hasDoor = s.door !== null && s.door !== undefined, hasV5 = s.v5 != null;
@@ -920,7 +930,7 @@ async function applyEcal() {
   toast(`Calibrated: compressor power factor ${pf.toFixed(2)}`);
 }
 function testHTML() {
-  return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. The compressor test waits out the 5-minute rest if it just ran.</p>
+  return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. If the compressor hasn't finished its rest, the first press warns you and a second press within 10 s runs it anyway. <span id="testWait"></span></p>
   <div class="row"><button type="button" data-c="test_comp">Compressor 10 s</button><button type="button" data-c="test_heat">Heater 10 s</button><button type="button" data-c="end_test">Stop</button></div>`;
 }
 function mark(inp) {

@@ -321,6 +321,8 @@
       comp: sim.comp ? 1 : 0, heat: sim.heat ? 1 : 0,
       sp: S.setpoint_f, diff: S.diff_f, warm: S.warm_alarm_f,
       def_h: r1(c.hoursToDefrost(), 2),
+      ...(() => { const su = out ? 0 : c.startupLeft(), rest = out ? 0 : c.compRestLeft();
+        return { wait_s: Math.max(su, rest), wait_why: su >= rest ? (su ? 'startup' : '') : 'rest', rest_s: rest }; })(),
       alerts, stalls: c.stalls,
       bl: { on: r1(bl.on_s / 60), off: r1(bl.off_s / 60), heat: r1(bl.heat_s / 60), n: bl.cycles, ready: FC.blReady(bl) },
       net: { rssi: -58, ip: 'demo', ntfy: !!sim.settings.ntfy_topic, hb: !!sim.settings.hc_url },
@@ -346,7 +348,7 @@
     return settings();
   }
 
-  let demoConfirm = 0;  // two-press compressor test window
+  let demoConfirm = 0, demoSkip = 0;  // two-press windows (compressor test, skip wait)
   function cmd(c, a = {}) {
     const ctl = sim.c, m = sim.m;
     const res = (ok, msg) => ({ ok, msg });
@@ -361,6 +363,16 @@
         }
         demoConfirm = 0;
         return ctl.cmdTest(true, false, a.s || 10) ? res(true, left ? 'Compressor relay on (rest skipped)' : 'Compressor relay on') : res(false, ctl.refusal);
+      }
+      case 'skip_wait': {  // same two-press rule as the firmware
+        const su = ctl.startupLeft(), rest = ctl.compRestLeft();
+        if (!su && !rest) { demoSkip = 0; return res(false, 'Nothing to skip'); }
+        if (!(demoSkip && Date.now() < demoSkip)) {
+          demoSkip = Date.now() + 10000;
+          return res(false, `This skips ${[su && 'the startup delay', rest && 'the compressor rest'].filter(Boolean).join(' and ')}. Press again within 10 s to confirm`);
+        }
+        demoSkip = 0; ctl.cmdSkipWait(); sim.log('info', 'Wait skipped from the app');
+        return res(true, "Skipped. The compressor can start whenever it's needed");
       }
       case 'test_heat': return ctl.cmdTest(false, true, a.s || 10) ? res(true, 'Heater relay on') : res(false, ctl.refusal);
       case 'end_test': ctl.cmdEndTest(); return res(true, 'Test ended');

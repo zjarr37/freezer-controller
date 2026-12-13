@@ -119,6 +119,8 @@ nav.tabs button[hidden]{display:none}
 .bbcard{border-color:#d6454566}
 .bbcard .cardh{color:var(--bad)}
 @media(max-width:420px){.simgrid{grid-template-columns:1fr}.f{grid-template-columns:minmax(0,1fr) 112px}}
+.waitrow{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0 0;padding:8px 10px 8px 12px;border-radius:12px;background:var(--soft);border:1px solid var(--line);font-size:14px}
+.waitrow button{flex:none;padding:6px 12px;font-size:14px}
 @media(prefers-reduced-motion:reduce){.band .mark{transition:none}}
 </style>
 </head>
@@ -135,6 +137,7 @@ nav.tabs button[hidden]{display:none}
     <div class="hero-top"><span class="chip" id="stChip"><i></i><span>Connecting</span></span><span class="muted small num" id="stTime"></span></div>
     <div class="bigrow"><div class="big" id="bigT">--</div><div class="unit">°F</div></div>
     <div class="muted small" id="srcNote">&nbsp;</div>
+    <div class="waitrow" id="waitRow" hidden><span id="waitTxt"></span><button type="button" data-c="skip_wait">Skip wait</button></div>
     <div class="band" id="band"><div class="track"></div><div class="zone" id="bZone"></div><div class="tick" id="bWarm"></div><div class="mark" id="bMark"></div></div>
     <div class="stats">
       <div>Evap<b id="sEvap">--</b></div>
@@ -326,7 +329,7 @@ nav.tabs button[hidden]{display:none}
       this.warm_s = 0; this.evap_hot_s = 0; this.cold_idle_s = 0;
       this.heat_stuck_t = false; this.comp_stuck_t = false;
       this.run_start_t = NaN; this.run_mark = false; this.nc_checked = false;
-      this.test_comp = false; this.test_heat = false; this.test_end = 0; this.refusal = '';
+      this.test_comp = false; this.test_heat = false; this.test_end = 0; this.refusal = ''; this.skip_rest = false;
     }
     begin(now_ms, restore) {
       const s = this.s; this._reset(); this.s = s;
@@ -606,7 +609,7 @@ nav.tabs button[hidden]{display:none}
           break;
         case ST.IDLE: {
           if (this.force_defrost || this.defrostDue()) { this.count_next_off = false; this.enter(ST.DEFROST); break; }
-          const off = (this.now - this.comp_off_since) / 1000.0;
+          const off = this.skip_rest ? 1e9 : (this.now - this.comp_off_since) / 1000.0;
           const want = (this.src !== SRC.BASELINE) ? this.demand : (off >= fb_off || this.idle_door_s >= 60);
           if (want && off >= s.min_off_s) this.enter(ST.COOL);
           break;
@@ -661,9 +664,9 @@ nav.tabs button[hidden]{display:none}
       if (o.comp && o.heater) o.heater = false;
       if (o.comp && !this.comp_) {
         if (this.count_next_off && this.state_ === ST.COOL) this.recordOffTime((this.now - this.comp_off_since) / 1000.0);
-        this.count_next_off = false; this.comp_on_since = this.now;
+        this.count_next_off = false; this.comp_on_since = this.now; this.skip_rest = false;
       }
-      if (!o.comp && this.comp_) this.comp_off_since = this.now;
+      if (!o.comp && this.comp_) { this.comp_off_since = this.now; this.skip_rest = false; }
       if (o.heater && !this.heat_) this.heat_on_since = this.now;
       if (!o.heater && this.heat_) this.heat_off_since = this.now;
       this.comp_ = o.comp; this.heat_ = o.heater; this.out_ = o;
@@ -680,8 +683,14 @@ nav.tabs button[hidden]{display:none}
       if (this.state_ !== ST.DEFROST) { this.refusal = 'not defrosting'; return false; }
       this.end_defrost = true; return true;
     }
+    startupLeft() {
+      if (this.state_ !== ST.STARTUP) return 0;
+      const ss = this.stateSeconds();
+      return ss >= this.s.startup_delay_s ? 0 : this.s.startup_delay_s - ss;
+    }
+    cmdSkipWait() { this.skip_rest = true; if (this.state_ === ST.STARTUP) this.enter(ST.IDLE); }
     compRestLeft() {
-      if (this.comp_) return 0;
+      if (this.comp_ || this.skip_rest) return 0;
       const off = idiv(this.now - this.comp_off_since, 1000);
       return off >= this.s.min_off_s ? 0 : this.s.min_off_s - off;
     }
@@ -1233,6 +1242,8 @@ nav.tabs button[hidden]{display:none}
       comp: sim.comp ? 1 : 0, heat: sim.heat ? 1 : 0,
       sp: S.setpoint_f, diff: S.diff_f, warm: S.warm_alarm_f,
       def_h: r1(c.hoursToDefrost(), 2),
+      ...(() => { const su = out ? 0 : c.startupLeft(), rest = out ? 0 : c.compRestLeft();
+        return { wait_s: Math.max(su, rest), wait_why: su >= rest ? (su ? 'startup' : '') : 'rest', rest_s: rest }; })(),
       alerts, stalls: c.stalls,
       bl: { on: r1(bl.on_s / 60), off: r1(bl.off_s / 60), heat: r1(bl.heat_s / 60), n: bl.cycles, ready: FC.blReady(bl) },
       net: { rssi: -58, ip: 'demo', ntfy: !!sim.settings.ntfy_topic, hb: !!sim.settings.hc_url },
@@ -1258,7 +1269,7 @@ nav.tabs button[hidden]{display:none}
     return settings();
   }
 
-  let demoConfirm = 0;  // two-press compressor test window
+  let demoConfirm = 0, demoSkip = 0;  // two-press windows (compressor test, skip wait)
   function cmd(c, a = {}) {
     const ctl = sim.c, m = sim.m;
     const res = (ok, msg) => ({ ok, msg });
@@ -1273,6 +1284,16 @@ nav.tabs button[hidden]{display:none}
         }
         demoConfirm = 0;
         return ctl.cmdTest(true, false, a.s || 10) ? res(true, left ? 'Compressor relay on (rest skipped)' : 'Compressor relay on') : res(false, ctl.refusal);
+      }
+      case 'skip_wait': {  // same two-press rule as the firmware
+        const su = ctl.startupLeft(), rest = ctl.compRestLeft();
+        if (!su && !rest) { demoSkip = 0; return res(false, 'Nothing to skip'); }
+        if (!(demoSkip && Date.now() < demoSkip)) {
+          demoSkip = Date.now() + 10000;
+          return res(false, `This skips ${[su && 'the startup delay', rest && 'the compressor rest'].filter(Boolean).join(' and ')}. Press again within 10 s to confirm`);
+        }
+        demoSkip = 0; ctl.cmdSkipWait(); sim.log('info', 'Wait skipped from the app');
+        return res(true, "Skipped. The compressor can start whenever it's needed");
       }
       case 'test_heat': return ctl.cmdTest(false, true, a.s || 10) ? res(true, 'Heater relay on') : res(false, ctl.refusal);
       case 'end_test': ctl.cmdEndTest(); return res(true, 'Test ended');
@@ -1401,6 +1422,7 @@ const ALERT_TEXT = {
 let S = null, view = 'live', lastHist = 0, lastSpark = 0, lastEv = 0, settingsCache = null, dirty = {};
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
+function mmss(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 function dur(s) { if (s == null) return ''; s = Math.max(0, s | 0); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); if (m < 60) return m + ' min'; const h = Math.floor(m / 60); return h + ' h ' + String(m % 60).padStart(2, '0') + ' m'; }
 function fmtT(v) { return v == null ? '--' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(1); }
 function clock(ms) { const d = new Date(ms); return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
@@ -1438,6 +1460,12 @@ function renderLive() {
   for (const [v, txt] of [[s.sp, 'target'], [s.warm, 'alarm ' + Math.round(s.warm) + '°']]) {
     const l = document.createElement('div'); l.className = 'lab'; l.style.left = pos(v) + '%'; l.textContent = txt; $('band').appendChild(l);
   }
+  // compressor waiting: startup delay or rest after a run
+  const w = s.wait_s || 0;
+  $('waitRow').hidden = !w;
+  if (w) $('waitTxt').textContent = (s.wait_why === 'startup' ? 'Just powered up' : 'Compressor resting') + ' · can start in ' + mmss(w);
+  const tw = $('testWait');
+  if (tw) tw.textContent = s.rest_s ? `Compressor rest: ${mmss(s.rest_s)} left (testing now needs a second press).` : 'Compressor is rested.';
   $('sEvap').textContent = s.evap == null ? '--' : fmtT(s.evap) + '°';
   $('sAmps').textContent = s.amps == null ? '--' : s.amps.toFixed(2) + ' A';
   const hasDoor = s.door !== null && s.door !== undefined, hasV5 = s.v5 != null;
@@ -2028,7 +2056,7 @@ async function applyEcal() {
   toast(`Calibrated: compressor power factor ${pf.toFixed(2)}`);
 }
 function testHTML() {
-  return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. The compressor test waits out the 5-minute rest if it just ran.</p>
+  return `<p class="muted small" style="margin:0 0 8px">Turns one relay on for 10 seconds. If the compressor hasn't finished its rest, the first press warns you and a second press within 10 s runs it anyway. <span id="testWait"></span></p>
   <div class="row"><button type="button" data-c="test_comp">Compressor 10 s</button><button type="button" data-c="test_heat">Heater 10 s</button><button type="button" data-c="end_test">Stop</button></div>`;
 }
 function mark(inp) {
